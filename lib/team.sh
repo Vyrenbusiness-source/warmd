@@ -505,7 +505,9 @@ write_task() { # name tier goal done files wt
     echo "Budget: under $(tier_budget "$tier")k tokens."
     echo "Shared brief: $(native_path "$(shared_file)")"
     echo "Docs: a new command's entry (### warmd <name>) goes to docs/pending/$name.md, that file is yours; warmd ship moves it into docs/COMMANDS.md."
-    echo "Handoff: past 70% of the budget or after 60 tool calls, commit, run warmd handoff $name \"what is done\" \"what is next\", end with its AGENT line. A fresh agent is cheaper than a full context."
+    # The hook hands off by itself (lib/auto.sh); the line says when and what the agent adds, so it does not hand off twice
+    auto_conf_r "$PROJECT"
+    echo "Handoff: warmd saves your work and writes the note by itself past ${REPLY% *}% of the budget$([ "${REPLY#* }" -gt 0 ] 2>/dev/null && echo " (or ${REPLY#* } tool calls once the context is half that full)"). Then, or if you must stop earlier: commit, run warmd handoff $name \"what is done\" \"what is next\" --cmd \"<exact next command>\" --read \"<file:line: finding; ...>\" (files you read, changed files and the last red run go in on their own), end with its AGENT line."
     echo "Time budget: $(tier_minutes "$tier") min. warmd watch escalates the task past it: commit before."
     echo "Heavy runs: start an engine or a long test yourself only as warmd run --heavy -- <command>, it waits for a free heavy slot and RAM (warmd test and check queue on their own${CFG_heavy_cmd:+, the hook sends commands matching heavy_cmd there})."
     review_line "$model"

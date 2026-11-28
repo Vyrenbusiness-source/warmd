@@ -117,7 +117,7 @@ Cheap models do the work, a stronger one reviews, and the base branch stays gree
 | `warmd split <tasks.txt>` | One worktree, model and one-line prompt per task. Two tasks on one file or scene never run at once. |
 | `warmd note` | One finding goes into the brief every agent of the batch reads. Nothing is searched twice. |
 | `warmd escalate` | A real failure moves the task one tier up, with its commits as context. |
-| `warmd handoff` | Past 70% of the budget or 60 tool calls: commit, and a fresh agent continues. |
+| `warmd handoff` | Past 70% of the budget (or 60 tool calls once the context is half that full): work committed, a note with the files already read, the last red run and the next command, and a fresh agent continues. |
 | `warmd finish` | Records tokens and outcome, pushes, prints a one-line report. |
 | `warmd watch` · `warmd board` | Background watch that ends when an agent stalls; all worktrees at a glance. |
 | `warmd merge` | Branches merge one at a time, the checks run on each result, red is rolled back. |
