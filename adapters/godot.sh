@@ -599,7 +599,15 @@ golden() {
 
 a_stop() { daemon_stop; }
 a_status() { if [ "$CFG_warm" != 1 ]; then echo "Godot one-shot (starts in about 0.2 s, warm=1 keeps a process)"; elif daemon_alive; then echo "Godot warm, pid $(daemon_pid)"; else echo "Godot cold"; fi; }
-a_seed() { [ -d "$1/.godot" ] && [ ! -e "$2/.godot" ] && cp -R "$1/.godot" "$2/.godot"; return 0; }
+# A new worktree gets the base's .godot. Windows: one robocopy with 16 threads (766 MB, 6000 imports: 3 s, cp -R 8 s).
+a_seed() {
+  [ -d "$1/.godot" ] && [ ! -e "$2/.godot" ] || return 0
+  if [ "$OS" = win ] && command -v robocopy >/dev/null 2>&1; then
+    robocopy "$(native_path "$1/.godot")" "$(native_path "$2/.godot")" //E //MT:16 //R:1 //W:1 //NFL //NDL //NJH //NJS //NP >/dev/null
+    [ $? -lt 8 ] && return 0   # robocopy: below 8 is success
+  fi
+  mkdir -p "$2/.godot" && cp -R "$1/.godot/." "$2/.godot/"; return 0   # into the folder: a half robocopy left it
+}
 a_has_cache() { [ -d "$1/.godot" ]; }
 # warmd package: export smoke. The first preset of export_presets.cfg exported with --export-release into a temp folder,
 # the build started headless for export_frames frames (default 120): red on a script error, a load error or a crash.

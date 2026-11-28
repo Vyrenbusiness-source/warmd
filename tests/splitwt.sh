@@ -54,6 +54,27 @@ out="$("$WARMD" split t3.txt 2>&1)"
 refuse "a branch in another folder is no add error" 'already used by worktree|FAIL' "$out"
 expect "its task file names the folder it lives in" 'older-name' "$(head -1 .warmd/tasks/r1.md)"
 expect "no second worktree for the branch" '^1$' "$(git worktree list | grep -c '\[warmd/r1\]')"
+"$WARMD" batch-done >/dev/null
+
+# (4) reuse: an old worktree of an unfinished task and one with commits of its own stay, the merged one with its cache
+# (node_modules) is taken; checked without a git status per worktree, the old loop cost nine programs for each
+git worktree add -q -b warmd/o-own "$wtd/o-own" HEAD; mkdir -p "$wtd/o-own/node_modules"; echo "Task o-own" > .warmd/tasks/o-own.md
+git worktree add -q -b warmd/o-ahead "$wtd/o-ahead" HEAD; mkdir -p "$wtd/o-ahead/node_modules"
+( cd "$wtd/o-ahead" && echo x > ahead.txt && git add ahead.txt && git commit -qm ahead )
+git worktree add -q -b warmd/o-free "$wtd/o-free" HEAD; mkdir -p "$wtd/o-free/node_modules"
+printf 'q1 | goal | y | src/a.ts\n' > t4.txt
+out="$("$WARMD" split t4.txt 2>&1)"
+expect "the merged worktree with its cache is reused" 'o-free' "$(head -1 .warmd/tasks/q1.md)"
+expect "the unfinished task keeps its worktree" '\[warmd/o-own\]' "$(git worktree list | grep o-own)"
+expect "the worktree with its own commits keeps them" '\[warmd/o-ahead\]' "$(git worktree list | grep o-ahead)"
+
+# (5) a step over WARMD_SPLIT_SAY seconds says what split waits for (a slow checkout looked like a hang)
+printf '#!/bin/sh\nsleep 5\n' > .git/hooks/post-checkout; chmod +x .git/hooks/post-checkout
+printf 'q2 | goal | y | src/b.ts\n' > t5.txt
+out="$(WARMD_SPLIT_SAY=2 "$WARMD" split t5.txt 2>&1)"
+expect "a slow worktree add prints one WAIT line" '^WAIT split q2: its worktree \(git worktree add, or a free one reused\) \([0-9]+s\)$' "$out"
+expect "one line for the step, not one per poll" '^1$' "$(echo "$out" | grep -c '^WAIT split q2: its worktree')"
+rm -f .git/hooks/post-checkout
 
 rm -rf "$TMP"
 [ $fails = 0 ] && echo "splitwt: all ok" || echo "splitwt: $fails failed"
