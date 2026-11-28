@@ -16,4 +16,13 @@ code_v="$(sed -n 's/^WARMD_VERSION=//p' "$HERE/bin/warmd")"
 plug_v="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$HERE/.claude-plugin/plugin.json" 2>/dev/null)"
 if [ -z "$plug_v" ] || [ "$plug_v" = "$code_v" ]; then echo "ok   plugin version ${plug_v:-absent} matches bin/warmd"
 else echo "FAIL .claude-plugin/plugin.json says $plug_v, bin/warmd says $code_v"; fails=$((fails+1)); fi
+# warmd --version names the commit of an install that is a git checkout (warmd update moves it, the number stays), else the number alone
+VT="$(mktemp -d)"; mkdir -p "$VT/w"; cp -r "$HERE/bin" "$HERE/lib" "$VT/w/"
+vout="$(bash "$VT/w/bin/warmd" --version)"
+if [ "$vout" = "warmd $code_v" ]; then echo "ok   --version without git: $vout"; else echo "FAIL --version without git: $vout"; fails=$((fails+1)); fi
+( cd "$VT/w" && git init -q . && git -c user.name=t -c user.email=t@example.com commit -qm v --allow-empty )
+vsha="$(git -C "$VT/w" rev-parse --short HEAD)"
+vout="$(bash "$VT/w/bin/warmd" --version)"
+if [ "$vout" = "warmd $code_v ($vsha)" ]; then echo "ok   --version of a git install names its commit: $vout"; else echo "FAIL --version of a git install: $vout, wanted warmd $code_v ($vsha)"; fails=$((fails+1)); fi
+rm -rf "$VT"
 exit $fails

@@ -375,15 +375,37 @@ shared_add() { # owner lines
 # Files owned by the running batch, from the brief.
 shared_owned() { # file@owner words
   # Only tasks still in the batch own files: a task that left it (merged, pruned) frees its files for the next split.
-  local batch live=" " wt
+  local batch live=" " wt t
   batch="$(git -C "$PROJECT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/warmd-batch"
   # A finished task (its agent stopped, warmd-batch-done) frees its files too: a paused task blocked the next split.
-  if [ -f "$batch" ]; then while IFS= read -r wt; do [ -d "$wt" ] && ! wt_finished "${batch%/warmd-batch}" "$wt" && live="$live$(wt_task "$wt") "; done < "$batch"; fi
+  # A task whose branch is merged into base or gone frees them as well, even when its agent never wrote the finished line.
+  if [ -f "$batch" ]; then while IFS= read -r wt; do
+    [ -d "$wt" ] && ! wt_finished "${batch%/warmd-batch}" "$wt" || continue
+    t="$(wt_task "$wt")"; task_released "${batch%/warmd-batch}" "$wt" "$t" || live="$live$t "
+  done < "$batch"; fi
   sed -n '/^## Who owns what/,/^## Findings/s/^- \([^:]*\): \(.*\)$/\1 \2/p' "$(shared_file)" 2>/dev/null | while read -r o fs; do
     [ "$fs" = none ] && continue
     if [ -f "$batch" ]; then case "$live" in *" $o "*) ;; *) continue;; esac; fi
     for f in ${fs//,/ }; do printf '%s@%s ' "$f" "$o"; done
   done
+}
+# Has this task given up its files? Yes when its branch warmd/<name> no longer exists, or when its commits are in base
+# (merged) and its worktree holds no uncommitted work. A freshly split task whose branch has no commits yet (its tip is
+# still the commit the split started it on, warmd-batch-from) is no merged task: it still owns its files.
+task_released() { # common worktree name
+  local tip from base
+  tip="$(git -C "$PROJECT" rev-parse -q --verify "refs/heads/warmd/$3" 2>/dev/null)" || return 0
+  [ -z "$(wt_work "$2")" ] || return 1
+  base="$(base_branch)"
+  git -C "$PROJECT" merge-base --is-ancestor "$tip" "$base" 2>/dev/null || return 1
+  from=""
+  if [ -f "$1/warmd-batch-from" ]; then
+    local n sha; while IFS=$'	' read -r n sha; do [ "$n" = "$3" ] && from="$sha"; done < "$1/warmd-batch-from"
+  fi
+  if [ -n "$from" ]; then [ "$tip" != "$from" ]; return; fi
+  # No start recorded (a batch split before warmd-batch-from): a fresh branch starts on base's first-parent line,
+  # merged work (warmd merge and PR merges use --no-ff) sits beside it as a second parent.
+  ! git -C "$PROJECT" rev-list --first-parent "$base" 2>/dev/null | grep -qxF "$tip"
 }
 # Is this task already part of the running batch? Then a split again reuses it and takes no new place.
 batch_has() { # batchfile name
@@ -916,7 +938,7 @@ scene_hold() { # common name scenes
 }
 
 batch_fresh() { # common
-  : > "$1/warmd-batch"; rm -f "$1/warmd-batch-scenes" "$1/warmd-batch-dead" "$1/warmd-batch-dropped" "$1/warmd-batch-done" "$1/warmd-auto/queue"; : > "$1/warmd-batch-start"
+  : > "$1/warmd-batch"; rm -f "$1/warmd-batch-from" "$1/warmd-batch-scenes" "$1/warmd-batch-dead" "$1/warmd-batch-dropped" "$1/warmd-batch-done" "$1/warmd-auto/queue"; : > "$1/warmd-batch-start"
 }
 
 # split_failed <name> <reason>: the task gets no agent, its place and its files are free again, the summary names it
@@ -928,7 +950,7 @@ split_failed() {
 team_split() {
   need_git
   SPLIT_SUM=""; SPLIT_FAILED=""
-  local file="${1:-}" name goal check files ftier="" tier wt sc seen="" f n=0 bad=0 batch append=0 running=0 cap own="" waited=0 rel
+  local file="${1:-}" name goal check files ftier="" tier wt sc seen="" s o f n=0 bad=0 batch append=0 running=0 cap own="" waited=0 rel
   rel="$(rel_project)"
   [ -f "$file" ] || { echo "warmd split <file>, lines: name | goal | done check | files"; return 2; }
   ledger_cost_gate || return 2
@@ -946,7 +968,11 @@ team_split() {
     if [ -n "$files" ] && [ "$files" != none ]; then
       for f in ${files//,/ }; do
         # the same task split again owns its files already, any other owner collides
-        case " $seen " in *" $f@"*) case " $seen " in *" $f@$name "*) ;; *) echo "GAP $name: $f already owned in this batch, two agents would collide"; bad=1;; esac;; esac
+        s=" $seen "
+        if [[ $s == *" $f@"* && $s != *" $f@$name "* ]]; then
+          o="${s#*" $f@"}"; o="${o%% *}"
+          echo "GAP $name: $f already owned by $o in this batch, two agents would collide. It frees when $o is merged (warmd merge warmd/$o) or dropped (warmd drop $o)"; bad=1
+        fi
         seen="$seen $f@$name"
       done
     fi
@@ -1002,6 +1028,9 @@ team_split() {
     fi
     phase "WAIT split $name: task file"
     write_task "$name" "$tier" "$goal" "$check" "$files" "$wt"
+    # The commit this task starts on: until its branch moves past it the task owns its files, also when base moved on
+    [ -z "$files" ] || [ "$files" = none ] || printf '%s	%s
+' "$name" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" >> "${batch%/warmd-batch}/warmd-batch-from"
     [ -z "$sc" ] || scene_hold "${batch%/warmd-batch}" "$name" "$sc"
     if [ -n "$files" ] && [ "$files" != none ]; then
       grep -qxF "$(cd "$wt" && pwd)" "$batch" || ( cd "$wt" && pwd ) >> "$batch"

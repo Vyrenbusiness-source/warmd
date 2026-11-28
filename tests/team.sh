@@ -124,6 +124,39 @@ printf '## Who owns what
 own="$( cd "$O" && WARMD_HOME="$HERE" && . "$HERE/lib/platform.sh" && . "$HERE/lib/core.sh" && detect_project >/dev/null 2>&1; . "$HERE/lib/team.sh"; shared_owned )"
 case "$own" in *"lobby.gd@busy"*) case "$own" in *"song.gd@paused"*) no "finished task still owns its files: $own";; *) ok "a finished task frees its files";; esac;; *) no "running task lost its files: $own";; esac
 
+# A task whose branch is merged into base or gone frees its files, even when its agent never wrote the finished line.
+# A fresh task (no commit yet) still owns them, also when base moved on since its split.
+M="$TMP/mergedrepo"; mkdir -p "$M"; ( cd "$M" && git init -q -b main . && git config user.name t && git config user.email t@example.com && printf '.warmd
+' > .gitignore && echo a > a && git add -A && git commit -qm i
+  for t in merged recmerged fresh recfresh gone dirty; do git worktree add -q -b "warmd/$t" "$TMP/m-$t"; done
+  for t in merged recmerged; do (cd "$TMP/m-$t" && echo "$t" > "$t" && git add "$t" && git commit -qm "$t"); git merge -q --no-ff -m "Merge $t" "warmd/$t"; done
+  (cd "$TMP/m-dirty" && git merge -q --ff-only main && echo wip > wip)
+  (cd "$TMP/m-gone" && git checkout -q --detach) && git branch -q -D warmd/gone )
+MC="$(git -C "$M" rev-parse --path-format=absolute --git-common-dir)"; : > "$MC/warmd-batch"; : > "$MC/warmd-shared.md"
+printf '## Who owns what
+' >> "$MC/warmd-shared.md"
+for t in merged recmerged fresh recfresh gone dirty; do (cd "$TMP/m-$t" && pwd) >> "$MC/warmd-batch"; printf -- '- %s: %s.gd
+' "$t" "$t" >> "$MC/warmd-shared.md"; done
+printf '## Findings
+' >> "$MC/warmd-shared.md"
+init="$(git -C "$M" rev-list --max-parents=0 HEAD)"
+printf 'recmerged	%s
+recfresh	%s
+' "$init" "$init" > "$MC/warmd-batch-from"
+own="$( cd "$M" && WARMD_HOME="$HERE" && . "$HERE/lib/platform.sh" && . "$HERE/lib/core.sh" && detect_project >/dev/null 2>&1; . "$HERE/lib/team.sh"; shared_owned )"
+for t in merged recmerged gone; do case " $own " in *" $t.gd@$t "*) no "$t task still owns its files: $own";; *) ok "a $t task frees its files";; esac; done
+for t in fresh recfresh dirty; do case " $own " in *" $t.gd@$t "*) ok "a $t task keeps its files";; *) no "$t task lost its files: $own";; esac; done
+# split names the owner in its GAP line
+mkdir -p "$TMP/gapapp"; ( cd "$TMP/gapapp" && git init -q -b main . && git config user.name t && git config user.email t@example.com && echo '{ "name": "t" }' > package.json && printf '.warmd
+' > .gitignore && printf 'agents=3
+' > warmd.conf && git add -A && git commit -qm i
+  printf 'a | first | y | src/a.ts
+' > one.txt; printf 'c | clash | y | src/a.ts
+' > clash.txt )
+gap="$( cd "$TMP/gapapp" && WARMD_NO_PREWARM=1 "$HERE/bin/warmd" split one.txt >/dev/null 2>&1; WARMD_NO_PREWARM=1 "$HERE/bin/warmd" split clash.txt 2>&1 )"
+case "$gap" in *"GAP c: src/a.ts already owned by a in this batch"*) ok "the GAP line names the owning task";; *) no "GAP line without owner: $gap";; esac
+grep -q "^a	[0-9a-f]\{40\}$" "$(git -C "$TMP/gapapp" rev-parse --path-format=absolute --git-common-dir)/warmd-batch-from" && ok "split records the commit a task starts on" || no "no warmd-batch-from line for a"
+
 # A goal may contain "|" itself: name first, files last, done check before it, the goal keeps the rest
 out="$( ( cd "$TMP" && WARMD_HOME="$HERE" && . "$HERE/lib/platform.sh" && . "$HERE/lib/core.sh" && detect_project >/dev/null 2>&1; . "$HERE/lib/team.sh"; task_fields "t | keep |x| <= 49 | it works | a.gd, b.gd"; printf '%s;%s;%s' "$goal" "$check" "$files" ) )"
 case "$out" in *"keep |x| <= 49"*";"*"it works"*";"*"a.gd, b.gd"*) ok "a pipe inside the goal stays in the goal";; *) no "task_fields: $out";; esac
