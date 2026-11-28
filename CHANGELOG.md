@@ -29,6 +29,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 - disk --free removes merged worktrees without own work and frees the caches of the rest, also ignored target/, node_modules/, dist/ (255 old worktrees, 53 GB, gave nothing back); merges free those build folders too
 
 ### Added
+- quick "<message>" [-- <test command>]: a fix of at most quick_lines (30) lines straight on the base branch of the shared checkout, under the merge lock, committed on a green gate and rolled back on red with the change kept as a patch (small fixes took 10 to 25 minutes through split and an agent)
 - where-task <name>: the worktree of a task as one path, without a name every task with its worktree
 - resume and reboot: a one-shot Startup entry starts Claude Code on a handoff after sign-in; reboot --if-starved restarts the PC only with reboot=1, resume armed and RAM below ram_free_min in 3 looks over 3 minutes
 
