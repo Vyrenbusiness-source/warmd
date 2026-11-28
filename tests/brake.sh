@@ -153,7 +153,7 @@ git worktree add -q -b warmd/a "$TMP/sp/.warmd-worktrees/p/b" HEAD; echo wip > "
 printf 'b | goal b | check | y.txt\n' > tasks.txt
 out="$(w split tasks.txt)"
 expect "the owned worktree keeps its task's branch" '^warmd/a$' "$(git -C "$TMP/sp/.warmd-worktrees/p/b" branch --show-current)"
-expect "the new task gets a folder of its own" 'still owned: using b-[0-9]+' "$out"
+expect "the new task gets a folder of its own" 'kept: using b-[0-9]+' "$out"
 w batch-done >/dev/null
 
 
