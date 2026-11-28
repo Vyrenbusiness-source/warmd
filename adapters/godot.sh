@@ -229,6 +229,14 @@ class_cache_drift() {
   return 0
 }
 class_cache_fresh() { [ -z "$(class_cache_drift)" ]; }
+# godot_assets_changed_r <since>: REPLY = the files an import turns into engine resources (sounds, images, models, fonts,
+# their .import settings) that changed between <since> and HEAD, one per line. Without an import the engine keeps
+# playing the old .ogg from .godot/imported, and a test of the new sound measures the old one.
+GODOT_ASSET_RX='\.(ogg|oga|wav|mp3|png|jpe?g|webp|svg|tga|bmp|exr|hdr|ktx|dds|glb|gltf|fbx|obj|dae|blend|ttf|otf|woff2?|fnt|csv|import)$'
+godot_assets_changed_r() {
+  REPLY="$(git -C "$PROJECT" diff --name-only --relative "$1" HEAD 2>/dev/null | tr -d '\r' | grep -iE "$GODOT_ASSET_RX" | grep -vE '(^|/)\.(godot|warmd)/')"
+  [ -n "$REPLY" ]
+}
 # refresh_classes [force]: an import rebuilds the cache. A difference the import did not clear (two scripts with one
 # class_name) is the code's error, the compile reports it: it is noted and does not cost an import on every build.
 refresh_classes() {

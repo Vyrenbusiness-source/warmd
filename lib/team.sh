@@ -1302,8 +1302,16 @@ team_merge() {
   m="$(git -C "$GIT_ROOT" -c core.whitespace=-trailing-space,-space-before-tab,-blank-at-eof,-blank-at-eol diff --check "$start" HEAD 2>&1 | head -3 | cut -c1-160)"; [ -z "$m" ] || { mfail "$m"; return; }
   # A class_name the merge brought is unknown to the checkout's class cache: every script naming it is a parse error in
   # a gate= script that starts the engine itself. The import runs first (a gate without it rolled a branch with a new class back).
-  if [ $nogate = 0 ] && [ "$(type -t class_cache_drift)" = function ] && [ -n "$(class_cache_drift)" ]; then
-    echo "(class_name new to the class cache: imported before the gate)"; refresh_classes force
+  # The same for a sound, image or model the merge changed: the engine plays what .godot/imported holds until an import.
+  # One import for both reasons, only when one of them holds.
+  if [ $nogate = 0 ] && [ "$(type -t class_cache_drift)" = function ]; then
+    local why=""
+    [ -n "$(class_cache_drift)" ] && why="class_name new to the class cache"
+    if [ "$(type -t godot_assets_changed_r)" = function ] && godot_assets_changed_r "$start"; then
+      local na; na="$(printf '%s\n' "$REPLY" | grep -c .)"
+      why="${why:+$why, }$na changed asset$([ "$na" = 1 ] || echo s) ($(printf '%s\n' "$REPLY" | head -3 | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')$([ "$na" -gt 3 ] && echo " ...")): stale in .godot/imported"
+    fi
+    [ -z "$why" ] || { echo "($why: imported before the gate)"; refresh_classes force; }
   fi
   # A test list for this merge (--gate-tests, gate_tests= in warmd.conf, the tests named in each merged task's Done when)
   # replaces gate= and check: exactly these tests run, in parallel through the heavy queue, test_alone ones alone.
