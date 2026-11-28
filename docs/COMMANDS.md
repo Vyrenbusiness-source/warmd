@@ -149,8 +149,11 @@ Turns a task list into worktrees, model tiers and one-line prompts. Syntax: `war
 warmd split tasks.txt
 AGENT fix-total: subagent_type=warmd-worker model=sonnet prompt="Read <project>/.warmd/tasks/fix-total.md and do it."
 AGENT add-tests: subagent_type=warmd-worker model=sonnet prompt="Read <project>/.warmd/tasks/add-tests.md and do it."
+OK fix-total: C:/work/.warmd-worktrees/app/fix-total
+OK add-tests: C:/work/.warmd-worktrees/app/old-ui-task
 OK 2 tasks split. Start now, in the background: warmd watch
 ```
+One `OK <task>: <worktree>` line per task names the folder it works in: a free worktree is reused under the folder name of the task that had it before (`warmd where-task <task>` finds it later). A task that gets no worktree prints `FAIL <task>: <reason>`, the other lines still split, the last line counts it (`OK 1 tasks split, 1 failed: <task>.`) and split ends with exit 1.
 Studio rules:
 - Two tasks on the same scene never run in parallel: the second gets `WAIT <task>: ...` naming the way out (`warmd merge warmd/<holder>` or `warmd drop <holder>`) and is split again when the first is merged. A parked holder (its agent finished, no commit or file change for `scene_rest_hours`, default 4, 0 = always holds) holds no scene any more. A task's scenes are its `.tscn` files plus the scenes they reference by `res://`, one level deep.
 - Every task file names a reviewer model that is not the author's model (`role_reviewer`, default the top tier).
@@ -159,6 +162,14 @@ Studio rules:
 - A step that takes over 10 s (`WARMD_SPLIT_SAY` seconds) prints one line on what split waits for: `WAIT split <task>: its worktree (git worktree add, or a free one reused) (12s)`, also for the engine cache copy, the Godot import and a running merge.
 - A split while a merge of the same project runs waits for it (at most `merge_wait` seconds, default 900), so the worktrees start on the merged state; every task file names that commit in a `Base: <branch> at <sha> <subject>` line.
 - Godot: a new or reused worktree gets the base checkout's git-ignored `.import` files it lacks, and an import when its class cache misses a `class_name` (once more when the engine crashes, `project.godot` left as committed); one `(worktree <name>: ...)` line says what was done.
+
+### warmd where-task
+The worktree a task works in, as one path. Syntax: `warmd where-task [name]`. Split reuses free worktrees under the folder names of older tasks, so the folder name tells nothing; this reads the worktree that holds the branch `warmd/<name>` (one `git worktree list`), for a read-only task the folder its task file names. Without a name: one `name<TAB>path` line per task worktree. Exit 1 with a `FAIL` line when the task has none.
+```text
+warmd where-task ton-abgleich
+C:/Users/me/Desktop/.warmd-worktrees/game/einsatz-auftraege
+cd "$(warmd where-task ton-abgleich)" && git log -1
+```
 
 ### warmd note
 Adds one finding to the brief all agents of a batch share. Syntax: `warmd note "<one line>"`. Exit 2 without a batch.

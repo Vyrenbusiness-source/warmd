@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split prints one `OK <task>: <worktree>` line per task: a reused worktree keeps the folder name of an older task (ton-abgleich lived in einsatz-auftraege) and callers grepped git worktree list for the path
 - split: reusing a worktree checks every old worktree with builtins first and runs git only for the ones that pass (nine program starts per old worktree before: 40 old worktrees 21 s, now 8 s per 2-task split); a Godot worktree gets its .godot by one robocopy with 16 threads (766 MB: 8 s with cp -R, 3 s); a step over 10 s prints one "WAIT split <task>: <step> (Ns)" line (WARMD_SPLIT_SAY)
 - split: one git worktree add per task, never a blind second one; a worktree git made despite a non-zero exit (a failing post-checkout hook) is taken, a task whose branch lives in a folder of an older task gets that worktree. A task that gets no worktree is named in a FAIL line with the reason, the next lines still split and the summary lists OK/FAIL per task (a second task was lost behind "already used by worktree")
 - run --heavy: any command through the heavy queue (RAM, slot, disk) with one "WAIT slot 2/2 busy: <holders>" line after 30 s; heavy_cmd=<regex> lets the hook send a project's own engine calls there, the task file says so (ten agents ran up to ten Godot processes at once outside the queue)
@@ -27,6 +28,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 - disk --free removes merged worktrees without own work and frees the caches of the rest, also ignored target/, node_modules/, dist/ (255 old worktrees, 53 GB, gave nothing back); merges free those build folders too
 
 ### Added
+- where-task <name>: the worktree of a task as one path, without a name every task with its worktree
 - resume and reboot: a one-shot Startup entry starts Claude Code on a handoff after sign-in; reboot --if-starved restarts the PC only with reboot=1, resume armed and RAM below ram_free_min in 3 looks over 3 minutes
 
 ## [0.6.4] - 2026-11-27

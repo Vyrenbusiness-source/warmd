@@ -1011,7 +1011,8 @@ team_split() {
       prewarm "$wt"
     fi
     printf '%s\n' "$tier" > "$STATE/tasks/$name.tier"
-    SPLIT_SUM="${SPLIT_SUM}OK $name"$'\n'
+    # The path in every line: split reuses folders named after older tasks (ton-abgleich lived in einsatz-auftraege)
+    SPLIT_SUM="${SPLIT_SUM}OK $name: $(native_path "$wt")$([ "$wt" = "$GIT_ROOT" ] && echo " (read only, the shared checkout)")"$'\n'
   done 3< <(tr -d '\r' < "$file")
   if [ $append = 1 ]; then shared_add "$own"; else shared_start "$own"; fi
   rm -f "$STATE/split.why"

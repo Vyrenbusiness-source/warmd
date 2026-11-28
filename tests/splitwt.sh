@@ -54,6 +54,12 @@ out="$("$WARMD" split t3.txt 2>&1)"
 refuse "a branch in another folder is no add error" 'already used by worktree|FAIL' "$out"
 expect "its task file names the folder it lives in" 'older-name' "$(head -1 .warmd/tasks/r1.md)"
 expect "no second worktree for the branch" '^1$' "$(git worktree list | grep -c '\[warmd/r1\]')"
+expect "the OK line of the task names its worktree" '^OK r1: .*/older-name$' "$out"
+expect "where-task finds the worktree under an older name" '/older-name$' "$("$WARMD" where-task r1)"
+expect "where-task without a name lists every task" "^r1	.*/older-name$" "$("$WARMD" where-task)"
+out="$("$WARMD" where-task nosuch 2>&1)"; rc=$?
+expect "where-task of an unknown task fails" '^FAIL no worktree holds warmd/nosuch' "$out"
+expect "where-task of an unknown task ends with exit 1" '^1$' "$rc"
 "$WARMD" batch-done >/dev/null
 
 # (4) reuse: an old worktree of an unfinished task and one with commits of its own stay, the merged one with its cache
