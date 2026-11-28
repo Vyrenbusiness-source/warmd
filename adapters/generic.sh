@@ -13,6 +13,8 @@ a_build() {
 }
 
 test_cmd() {
+  # {test} in test= takes the name as one quoted word where the template says (ONLY={test} sh run.sh), else it is appended
+  if [[ $CFG_test == *"{test}"* ]]; then run_bounded test in_project sh -c "${CFG_test//\{test\}/\"\$1\"}" sh "${1:-}"; return; fi
   if [ -n "$CFG_test" ]; then run_bounded test in_project sh -c "$CFG_test ${1:-}"; return; fi
   case "$KIND" in
     rust) run_bounded test in_project cargo test -j "$(tune_threads)" --quiet ${1:-};;
@@ -22,7 +24,7 @@ test_cmd() {
     *) echo "OK no tests configured, set test= in warmd.conf";;
   esac
 }
-a_test() { slot_take; cached "test|${1:-}" test_cmd "${1:-}"; }
+a_test() { ALONE_RUN=0; test_is_alone "${1:-}" && ALONE_RUN=1; slot_take; cached "test|${1:-}" test_cmd "${1:-}"; }
 
 a_check() {
   local names hits flt

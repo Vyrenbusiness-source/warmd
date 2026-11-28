@@ -248,22 +248,72 @@ common_doctor() { common_doctor_base; tune_doctor; }
 # claim_slot <dir> <count> <var>: take one of <count> places, name goes into <var>.
 # Two waiters that both saw the same dead owner must not both free and retake the place, one at a time judges.
 claim_slot() {
-  local dir="$1" n="$2" i holder clean
+  local dir="$1" n="$2" i
   mkdir -p "$dir"
   for i in $(seq 1 "$n"); do
     if mkdir "$dir/$i" 2>/dev/null; then echo "$$" > "$dir/$i/pid"; slot_who > "$dir/$i/what"; printf -v "$3" '%s' "$dir/$i"; return 0; fi
-    clean="$dir/.clean$i"
-    if [ -n "$(find "$clean" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$clean" 2>/dev/null; fi
-    if mkdir "$clean" 2>/dev/null; then
-      holder="$(cat "$dir/$i/pid" 2>/dev/null)"
-      if [ -n "$holder" ]; then shell_alive "$holder" || rm -rf "${dir:?}/$i"
-      elif [ -n "$(find "$dir/$i" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rm -rf "${dir:?}/$i"; fi
-      rmdir "$clean" 2>/dev/null
-    fi
+    slot_reap "$dir" "$i"
   done
   return 1
 }
-slot_try() { [ -n "$SLOT" ] && return 0; claim_slot "$CACHE_ROOT/slots" "$(slots_max)" SLOT; }
+# slot_reap <dir> <i>: frees place <i> when its owner is gone. Two waiters that saw the same dead owner must not both
+# free it (the second would remove the first one's fresh claim): one judge at a time, through .clean<i>.
+slot_reap() {
+  local dir="$1" i="$2" holder clean="$1/.clean$2"
+  if [ -n "$(find "$clean" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$clean" 2>/dev/null; fi
+  if mkdir "$clean" 2>/dev/null; then
+    holder="$(cat "$dir/$i/pid" 2>/dev/null)"
+    if [ -n "$holder" ]; then shell_alive "$holder" || rm -rf "${dir:?}/$i"
+    elif [ -n "$(find "$dir/$i" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rm -rf "${dir:?}/$i"; fi
+    rmdir "$clean" 2>/dev/null
+  fi
+  return 0
+}
+slot_try() { [ -n "$SLOT" ] && return 0; slot_alone_waits && return 1; claim_slot "$CACHE_ROOT/slots" "$(slots_max)" SLOT; }
+# slot_alone_waits: another run gathers every heavy slot to run a test_alone test: no new slot is taken until it has them,
+# or a stream of short runs would keep it waiting forever. A lock of a gone owner is removed. Builtins while it lives.
+slot_alone_waits() {
+  local lk="$CACHE_ROOT/slots.alone" p=""
+  [ -d "$lk" ] || return 1
+  { read -r p < "$lk/pid"; } 2>/dev/null
+  if [ -n "$p" ]; then [ "$p" = "$$" ] && return 1; shell_alive "$p" && return 0
+  elif [ -z "$(find "$lk" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then return 0; fi   # just made, its pid follows
+  rm -rf "$lk"; return 1
+}
+# slot_take_alone: every heavy slot of the machine for this run (test_alone). One gatherer at a time holds slots.alone,
+# two that each held half would wait for each other forever. The slots it has stay its own while it waits for the rest.
+ALONE_SLOTS=""; ALONE_LOCK=""
+slot_take_alone() {
+  local dir="$CACHE_ROOT/slots" lk="$CACHE_ROOT/slots.alone" n i have holder said=0
+  n="$(slots_max)"; mkdir -p "$dir"
+  until mkdir "$lk" 2>/dev/null; do
+    slot_alone_waits || continue
+    [ $said = 1 ] || { echo "(queued: another test runs alone)"; queue_mark "another test runs alone"; said=1; }
+    nap "${WARMD_QUEUE_POLL:-5}"; orphan_check
+  done
+  echo "$$" > "$lk/pid"; ALONE_LOCK="$lk"
+  [ -n "$SLOT" ] && case " $ALONE_SLOTS " in *" $SLOT "*) ;; *) ALONE_SLOTS="${ALONE_SLOTS:+$ALONE_SLOTS }$SLOT";; esac
+  while :; do
+    have=0
+    for (( i = 1; i <= n; i++ )); do
+      case " $ALONE_SLOTS " in *" $dir/$i "*) have=$((have + 1)); continue;; esac
+      if mkdir "$dir/$i" 2>/dev/null; then
+        echo "$$" > "$dir/$i/pid"; slot_who > "$dir/$i/what"; ALONE_SLOTS="${ALONE_SLOTS:+$ALONE_SLOTS }$dir/$i"; have=$((have + 1)); continue
+      fi
+      holder=""; { read -r holder < "$dir/$i/pid"; } 2>/dev/null
+      [ -n "$holder" ] && shell_alive "$holder" && continue   # a live owner: no process start to judge it
+      slot_reap "$dir" "$i"
+    done
+    [ "$have" -ge "$n" ] && break
+    if [ $said != 2 ]; then
+      slot_holders "$dir" "$n"; echo "(queued: runs alone, waits for all $n heavy slots: $REPLY)"; queue_mark "runs alone, $have/$n slots held: $REPLY"; said=2
+    fi
+    nap "${WARMD_QUEUE_POLL:-5}"; orphan_check
+  done
+  SLOT="${ALONE_SLOTS%% *}"; rm -rf "$lk"; ALONE_LOCK=""
+  [ $said = 0 ] || { queue_done; echo "(all $n heavy slots free after $(secs)s, runs alone)"; }
+  return 0
+}
 # slot_maybe_free <dir> <count>: builtins only, no process start. False while every place is held by a live owner,
 # so a queued run polls for hours without starting a program; only a place that may be free goes to claim_slot.
 slot_maybe_free() {
@@ -296,7 +346,7 @@ cached() {
       f="$CACHE_ROOT/green/${key}_$(sha_of "$KIND|$1")"
       [ -f "$f" ] && { echo "OK cached, code unchanged: $(cat "$f")"; CACHE_HIT=1; return 0; }
       # A red hit answers just as fast: same file, exit code and log as in cached_base, no wait for slot or RAM
-      red_hit "$CACHE_ROOT/red/${f##*/}"; rc=$?; [ $rc != 255 ] && return $rc
+      if [ "${ALONE_RUN:-0}" != 1 ]; then red_hit "$CACHE_ROOT/red/${f##*/}"; rc=$?; [ $rc != 255 ] && return $rc; fi
     fi
     slot_take_now
   fi

@@ -54,6 +54,8 @@ on_exit() {
   case "${CMD:-}" in test|check) [ -n "${RUN:-}" ] && mkdir -p "$RUN" 2>/dev/null && echo "$rc $CMD" > "$RUN/last.rc" 2>/dev/null;; esac
   [ -n "$LOCK" ] && rmdir "$LOCK" 2>/dev/null
   [ -n "$SLOT" ] && rm -rf "$SLOT"
+  local s; for s in ${ALONE_SLOTS:-}; do rm -rf "$s"; done   # a test that ran alone held every heavy slot
+  [ -n "${ALONE_LOCK:-}" ] && rm -rf "$ALONE_LOCK"
   [ -n "${GFXSLOT:-}" ] && rm -rf "$GFXSLOT"
   [ -n "$JOBLOCK" ] && rm -rf "$JOBLOCK"
   [ -n "$MERGELOCK" ] && rm -f "$MERGELOCK" "$MERGELOCK.win"
@@ -216,6 +218,8 @@ detect_project() {
   case "$KIND" in unity|godot|web) ADAPTER="$KIND";; *) ADAPTER=generic;; esac
   STATE="$PROJECT/.warmd"
   RUN="$STATE/run"
+  # The merge gate runs its tests as parallel warmd test processes in one checkout: each keeps its log and job files apart
+  [ -n "${WARMD_RUN_SUB:-}" ] && RUN="$RUN/${WARMD_RUN_SUB//[^A-Za-z0-9_.-]/_}"
   mkdir -p "$RUN"
   [ -f "$STATE/.gitignore" ] || echo '*' > "$STATE/.gitignore"
   load_config
@@ -227,6 +231,7 @@ CFG_floor=""; CFG_full=""; CFG_warm=0; CFG_cheap=haiku; CFG_mid=sonnet; CFG_top=
 CFG_top_paths=''; CFG_top_words='architecture|race condition|concurrency|physics|netcode|security|root cause|crash'
 CFG_mcp_words='roblox studio|mcp'; CFG_budget_cheap=40; CFG_budget_mid=100; CFG_budget_top=160
 CFG_world_method=""; CFG_world_sources=""; CFG_world_outputs=""; CFG_gfx_tests=""
+CFG_test_alone=""; CFG_test_fail=""; CFG_test_ok=""; CFG_test_all=""; CFG_gate_tests=""; CFG_push=""
 load_config() {
   local f="$PROJECT/warmd.conf" k v line
   [ -f "$f" ] || return 0
@@ -350,7 +355,7 @@ cached() {
   f="$CACHE_ROOT/green/${key}_$(sha_of "$KIND|$what")"; r="$CACHE_ROOT/red/${f##*/}"
   if [ "${WARMD_NOCACHE:-0}" != 1 ]; then
     if [ -f "$f" ]; then read -r line < "$f"; echo "OK cached, code unchanged: $line"; return 0; fi
-    red_hit "$r"; rc=$?; [ $rc != 255 ] && return $rc
+    if [ "${ALONE_RUN:-0}" != 1 ]; then red_hit "$r"; rc=$?; [ $rc != 255 ] && return $rc; fi
   fi
   slot_now
   tmp="$(mktemp)"; : > "$tmp.t"; CACHED_OUT="$tmp"; "$@" > "$tmp"; rc=$?; CACHED_OUT=""; cat "$tmp"
@@ -359,9 +364,36 @@ cached() {
     mkdir -p "$CACHE_ROOT/green"; tail -1 "$tmp" | cut -c1-120 > "$f"
     find "$CACHE_ROOT/green" -type f -mtime +7 -delete 2>/dev/null
   else
-    rm -f "$f"; red_keep "$r" "$rc" "$tmp" "$tmp.t"
+    # A test_alone test is load-sensitive by its own mark: its red is never kept, the next run measures again
+    rm -f "$f"; [ "${ALONE_RUN:-0}" = 1 ] || red_keep "$r" "$rc" "$tmp" "$tmp.t"
   fi
   rm -f "$tmp" "$tmp.t"; return $rc
+}
+
+# test_alone=<regex> in warmd.conf: tests whose names match are timing-sensitive (a frame time limit, a scenario on the
+# wall clock). They run with no other heavy warmd run on the machine: the run takes every heavy slot (slot_take_alone).
+ALONE_RUN=0
+test_is_alone() { [ -n "${CFG_test_alone:-}" ] && [[ ${1:-} =~ $CFG_test_alone ]]; }
+# test_names_r <filter>: the names in a filter as warmd check and the merge gate pass them ("(a|b)", "a,b", "tests/a.gd b"),
+# one per word in REPLY, without folder and .gd
+test_names_r() {
+  local w s="${1//[|,()]/ }" out=""
+  for w in $s; do w="${w##*/}"; w="${w%.gd}"; [ -n "$w" ] && case " $out " in *" $w "*) ;; *) out="${out:+$out }$w";; esac; done
+  REPLY="$out"
+}
+# test_verdict <output file> <rc>: test_fail=<regex> makes a matching output line red, also after exit 0 (a runner that
+# counts a SCRIPT ERROR as a pass); test_ok=<regex> needs a matching line (a runner that died before its summary).
+# Prints the reason and returns 1 when the output turns the exit red, else returns <rc>.
+test_verdict() {
+  local hit
+  [ "$2" = 0 ] || return "$2"
+  if [ -n "${CFG_test_fail:-}" ] && hit="$(tr -d '\r' < "$1" | grep -aE -m1 -- "$CFG_test_fail")"; then
+    echo "FAIL exit 0, but a line matches test_fail: $(printf '%s' "$hit" | cut -c1-160)"; return 1
+  fi
+  if [ -n "${CFG_test_ok:-}" ] && ! tr -d '\r' < "$1" | grep -aqE -- "$CFG_test_ok"; then
+    echo "FAIL exit 0, but no line matches test_ok=$CFG_test_ok: the runner ended before its summary"; return 1
+  fi
+  return 0
 }
 
 # Queue: at most <slots> heavy runs per machine across all projects. A slot is a directory (mkdir is atomic) holding the owner pid, dead owners expire.
@@ -395,6 +427,7 @@ SLOT_LAZY=0
 slot_now() { SLOT_LAZY=0; slot_take; }
 slot_take() {
   [ "$SLOT_LAZY" = 1 ] && return 0
+  if [ "${ALONE_RUN:-0}" = 1 ]; then slot_take_alone; slot_port; return 0; fi
   slot_try && { slot_port; return 0; }
   local sn; sn="$(slots_max)"
   echo "(queued: $sn heavy runs active)"; slot_holders "$CACHE_ROOT/slots" "$sn"; queue_mark "slot $sn/$sn busy: $REPLY"

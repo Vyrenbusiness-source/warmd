@@ -402,8 +402,29 @@ godot_has_warmdtest() {
   ( cd "$PROJECT" && grep -rqs --include='*.gd' --exclude-dir='.?*' --exclude-dir=addons -e 'extends WarmdTest' -e 'extends "res://addons/warmd/warmd_test.gd"' . )
 }
 godot_cmd() { # command [arg]: the test= command in the project folder, the filter as $1
-  local c="$1"; shift
-  ( cd "$PROJECT" && $(tune_prefix) sh -c "$c" sh "$@" )
+  local c="$1" exe="" out rc; shift
+  # {godot}: the engine warmd found (WARMD_GODOT, PATH, next to project.godot), {test}: the name as one quoted word
+  if [[ $c == *"{godot}"* ]]; then exe="$(godot_exe)" || { echo "FAIL Godot not found, set WARMD_GODOT"; return 2; }; fi
+  c="${c//\{godot\}/\"\$WARMD_GODOT_EXE\"}"; c="${c//\{test\}/\"\$1\"}"
+  out="$(mktemp)"
+  ( cd "$PROJECT" && WARMD_GODOT_EXE="$exe" $(tune_prefix) sh -c "$c" sh "$@" ) > "$out" 2>&1; rc=$?
+  cat "$out"; test_verdict "$out" "$rc"; rc=$?
+  rm -f "$out"; return $rc
+}
+# test= with {test}: one engine start per named test, each cached by code hash on its own and queued on its own;
+# test_alone names run last, with every heavy slot (lib/tune.sh slot_take_alone).
+godot_named() { # filter
+  local n rc=0 one; local -a par=() alone=()
+  test_names_r "$1"
+  for n in $REPLY; do if test_is_alone "$n"; then alone+=("$n"); else par+=("$n"); fi; done
+  for n in "${par[@]}" "${alone[@]}"; do
+    ALONE_RUN=0; test_is_alone "$n" && ALONE_RUN=1
+    cached "cmd|$CFG_test|$n" run_bounded "test $n" godot_cmd "$CFG_test" "$n"; one=$?
+    [ "$ALONE_RUN" = 1 ] && [ $one != 0 ] && echo "($n is marked test_alone: it ran with no other heavy warmd run; red only under load from outside warmd? warmd test $n once more)"
+    [ $one = 0 ] || rc=$one
+  done
+  ALONE_RUN=0
+  return $rc
 }
 a_test() {
   engine_refresh
@@ -413,6 +434,13 @@ a_test() {
   # queue like any engine run, the filter as one quoted argument. warmd ignored it here and ran every tests/run_*.gd.
   if [ -n "$CFG_test" ]; then
     refresh_classes
+    # A template (ONLY={test}.gd {godot} --headless --path . -s tests/_run_only.gd) runs named tests only
+    if [[ $CFG_test == *"{test}"* ]]; then
+      if [ -n "$filter" ]; then godot_named "$filter"; return; fi
+      if [ -n "$CFG_test_all" ]; then slot_take; cached "cmd|$CFG_test_all" run_bounded test godot_cmd "$CFG_test_all"; return; fi
+      echo "WARN test= runs one named test ({test}) and warmd.conf has no test_all=: nothing ran. Name one: warmd test <name>"
+      return 0
+    fi
     if [ -n "$filter" ]; then slot_take; cached "cmd|$CFG_test|$filter" run_bounded test godot_cmd "$CFG_test \"\$1\"" "$filter"
     else slot_take; cached "cmd|$CFG_test" run_bounded test godot_cmd "$CFG_test"; fi
     return
