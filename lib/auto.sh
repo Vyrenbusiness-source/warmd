@@ -1,13 +1,14 @@
 # Automatics nobody has to type. Called from the hooks in lib/hook.sh and from warmd watch.
 #   Failed or red stop  the task goes to the next model tier with its earlier commits as context (warmd escalate),
 #                       the AGENT line waits in a queue that warmd watch prints, so the session starts the next attempt
-#   Context full        past 70% of the budget, 60 tool calls or a compaction: work committed, warmd handoff written,
+#   Context full        past 70% of the budget, 60 tool calls at half that, or a compaction: work committed, warmd handoff written,
 #                       the agent's next Bash call is denied with the AGENT line it has to end with
 #   Paused              an agent that stopped leaves a marker, warmd watch skips its worktree until it moves again
 # State lives in the common git dir (warmd-auto), so every worktree and the shared checkout see the same files.
 # Per-transcript stamps live in the cache: the PreToolUse fast path needs no git and no python.
+AUTO_ENV="${AUTO_PCT:-}${AUTO_CALLS:-}"   # set by hand (tests, a session): wins over handoff_pct/handoff_calls in warmd.conf
 AUTO_PCT="${AUTO_PCT:-70}"         # handoff past this share of the task's token budget
-AUTO_CALLS="${AUTO_CALLS:-60}"     # or past this many tool calls
+AUTO_CALLS="${AUTO_CALLS:-60}"     # or past this many tool calls, once the context is at least half of that share full
 AUTO_EVERY="${AUTO_EVERY:-60}"     # seconds between two context checks of one agent
 AUTO_DUP="${AUTO_DUP:-1}"          # minutes: a second stop of the same task within this time is the same stop
 
@@ -176,6 +177,29 @@ auto_allowed_part() { # one command of a chain
   [[ $s =~ ^git([[:space:]]+-C[[:space:]]+$w)?[[:space:]]+(add|commit|push)([[:space:]]|$) ]] && return 0
   [[ $s =~ ^(cd|tail|head|echo|true)([[:space:]]|$) ]]
 }
+# conf_key_r <warmd.conf> <key>: REPLY = the key's value, blanks and quotes off. Builtins only: hooks read warmd.conf
+# without load_config.
+conf_key_r() {
+  local k v line; REPLY=""
+  [ -f "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    k="${line%%=*}"; [ "$k" = "$line" ] && continue; k="${k//[[:space:]]/}"; [ "$k" = "$2" ] || continue
+    v="${line#*=}"; v="${v%$'\r'}"; REPLY="${v//[[:space:]\"]/}"
+  done < "$1"
+  [ -n "$REPLY" ]
+}
+# auto_conf_r <project>: REPLY = "<pct> <calls>", handoff_pct= and handoff_calls= of its warmd.conf (0 calls: no call
+# limit), else the defaults. Builtins only, read at most once a minute per agent.
+auto_conf_r() {
+  local p="$AUTO_PCT" c="$AUTO_CALLS" k v line
+  if [ -f "$1/warmd.conf" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      k="${line%%=*}"; v="${line#*=}"; k="${k//[[:space:]]/}"; v="${v%$'\r'}"; v="${v//[[:space:]\"]/}"
+      case "$k" in handoff_pct) [[ $v =~ ^[0-9]+$ ]] && p="$v";; handoff_calls) [[ $v =~ ^[0-9]+$ ]] && c="$v";; esac
+    done < "$1/warmd.conf"
+  fi
+  REPLY="$p $c"
+}
 auto_pre() { # hook JSON
   local in="$1" tp key d now last=0 r name tf tok calls budget="" pct line bre='^Budget: under ([0-9]*)k'
   auto_json_tp "$in" || return 1; tp="$REPLY"
@@ -192,8 +216,12 @@ auto_pre() { # hook JSON
   while IFS= read -r line || [ -n "$line" ]; do [[ $line =~ $bre ]] && { budget="${BASH_REMATCH[1]}"; break; }; done < "$tf"
   budget=$(( ${budget:-0} * 1000 ))
   [ "$budget" -gt 0 ] && [ "$tok" != - ] && pct=$(( tok * 100 / budget )) || pct=0
-  if [ "$pct" -ge "$AUTO_PCT" ]; then auto_save "$name" "$tf" "$key" "$pct% of the ${budget%000}k budget"
-  elif [ "${calls:-0}" -ge "$AUTO_CALLS" ]; then auto_save "$name" "$tf" "$key" "$calls tool calls"
+  local plim="$AUTO_PCT" clim="$AUTO_CALLS"; [ -n "$AUTO_ENV" ] || { auto_conf_r "${tf%/.warmd/tasks/*}"; plim="${REPLY% *}"; clim="${REPLY#* }"; }
+  # A tool call costs nothing by itself, the context every turn re-reads does: 60 small calls at 20 % made a handoff and the
+  # next agent paid for reading it all again (22 agent runs for 9 tasks). Calls count once the context is half the share full.
+  if [ "$pct" -ge "$plim" ]; then auto_save "$name" "$tf" "$key" "$pct% of the ${budget%000}k budget" "$tp"
+  elif [ "$clim" -gt 0 ] && [ "${calls:-0}" -ge "$clim" ] && { [ "$budget" = 0 ] || [ "$tok" = - ] || [ "$pct" -ge $(( plim / 2 )) ]; }; then
+    auto_save "$name" "$tf" "$key" "$calls tool calls, $pct% of the budget" "$tp"
   else return 1; fi
   [ -f "$d/$key.pending" ] && { auto_allowed "$in" && return 1; auto_slurp "$d/$key.pending"; auto_deny "$REPLY"; return 0; }
   return 1
@@ -203,12 +231,12 @@ auto_pre() { # hook JSON
 auto_compact() { # hook JSON on stdin
   local in="" r name tf key; IFS= read -r -d '' in || true
   auto_json_tp "$in" || return 0
-  key="${REPLY##*/}"; key="${key%.jsonl}"
+  local tp="$REPLY"; key="${REPLY##*/}"; key="${key%.jsonl}"
   [ -f "${CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/warmd}/auto/$key.done" ] && return 0
-  auto_transcript "$REPLY" || return 0; r="$REPLY"
+  auto_transcript "$tp" || return 0; r="$REPLY"
   IFS='	' read -r name tf _ <<< "$r"
   [ -f "$tf" ] || return 0
-  auto_save "$name" "$tf" "$key" "compaction" >/dev/null
+  auto_save "$name" "$tf" "$key" "compaction" "$tp" >/dev/null
   return 0
 }
 
@@ -245,18 +273,24 @@ auto_unjunk() { # worktree
 }
 
 # Commit what is there, write the handoff note, keep the deny message for this transcript. Once per transcript.
-auto_save() { # name taskfile key reason
-  local name="$1" tf="$2" key="$3" why="$4" wt d out line
+auto_save() { # name taskfile key reason [transcript]
+  local name="$1" tf="$2" key="$3" why="$4" wt d out line reads=""
   d="${CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/warmd}/auto"; [ -d "$d" ] || mkdir -p "$d"; : > "$d/$key.done"
   hook_task_wt "$tf" && wt="$REPLY" && [ -d "$wt" ] || return 1
   # -A: a new file the agent never added belongs to the work too; .gitignore keeps build output out
   git -C "$wt" add -A 2>/dev/null
   auto_unjunk "$wt"
   git -C "$wt" diff --cached --quiet 2>/dev/null || git -C "$wt" commit -qm "WIP $name: automatic handoff at $why" ${WARMD_TRAILER:+-m "$WARMD_TRAILER"} 2>/dev/null
-  out="$(cd "$wt" && bash "$WARMD_HOME/bin/warmd" handoff "$name" "Automatic handoff at $why. The work so far is in the commits below." "Check the commits against Done when and finish what is left." 2>&1)"
+  # The files the agent read go into the note: the next agent opens only what it changes, not everything again
+  if [ -n "${5:-}" ] && [ -f "$5" ]; then
+    export WARMD_READS="$d/$key.reads"; auto_transcript "$5" >/dev/null; unset WARMD_READS
+    [ -s "$d/$key.reads" ] && reads="$d/$key.reads"
+  fi
+  out="$(cd "$wt" && WARMD_HANDOFF_READS="$reads" bash "$WARMD_HOME/bin/warmd" handoff "$name" "Automatic handoff at $why. The work so far is in the commits below." "Check the commits against Done when and finish what is left." 2>&1)"
+  [ -z "$reads" ] || rm -f "$reads"
   line="$(printf '%s\n' "$out" | grep "^AGENT $name:" | tail -1)"
   if [ -n "$line" ]; then
-    echo "Context at $why: warmd saved your work and wrote the handoff. Only these still run: git add, commit and push, warmd handoff $name \"what you found\" \"what is next\" and warmd finish. Then stop and end your answer with this line: $line" > "$d/$key.pending"
+    echo "Context at $why: warmd saved your work and wrote the handoff (commits, changed files, files you read, the last red run). Only these still run: git add, commit and push, warmd handoff $name \"what you found: file:line and why\" \"what is next\" --cmd \"<the exact next command>\" (it replaces the automatic note, no extra round) and warmd finish. Then stop and end your answer with this line: $line" > "$d/$key.pending"
   else
     echo "Context at $why and the automatic handoff failed: $(printf '%s' "$out" | tail -1 | cut -c1-160). Commit, then end with ESCALATE: context full" > "$d/$key.pending"
   fi

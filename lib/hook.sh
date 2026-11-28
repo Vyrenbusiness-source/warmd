@@ -431,7 +431,7 @@ import json, re, sys
 h = json.load(sys.stdin)
 p = h.get("agent_transcript_path") or h.get("transcript_path") or ""
 pat = re.compile(r"((?:[A-Za-z]:)?[^\s\"<>|]*[\/]\.warmd[\/]tasks[\/]([A-Za-z0-9_.-]+)\.md)")
-task = None; usage = {}; calls = set(); text = ""; seen_assistant = False; bg = []
+task = None; usage = {}; calls = set(); text = ""; seen_assistant = False; bg = []; reads = []
 bg_start = re.compile(r"^\s*Command running in background with ID: ([A-Za-z0-9_-]+)")
 bg_end = re.compile(r"<task-id>\s*([A-Za-z0-9_-]+)\s*</task-id>")
 def flat(c):
@@ -467,6 +467,9 @@ for line in open(p, encoding="utf-8", errors="replace"):
         for b in c if isinstance(c, list) else []:
             if b.get("type") == "tool_use":
                 calls.add(b.get("id"))
+                fp = (b.get("input") or {}).get("file_path") if b.get("name") == "Read" else None
+                if isinstance(fp, str) and fp not in reads:
+                    reads.append(fp)
                 for v in (b.get("input") or {}).values() if bg else []:
                     if isinstance(v, str) and v in bg:
                         bg.remove(v)
@@ -485,6 +488,9 @@ if usage:
 import os
 if os.environ.get("WARMD_LASTMSG") and text.strip():
     open(os.environ["WARMD_LASTMSG"], "w", encoding="utf-8").write(text.strip() + "\n")
+# WARMD_READS: the files the agent read, in order, for its handoff note: the next agent need not open them again
+if os.environ.get("WARMD_READS"):
+    open(os.environ["WARMD_READS"], "w", encoding="utf-8").write("".join(r.replace("\\", "/") + "\n" for r in reads))
 out = "escalated" if re.search(r"(?m)^\s*ESCALATE:", text) else "handoff" if re.search(r"(?m)^\s*AGENT \S+:", text) else "ok"
 if out == "ok" and bg and not re.search(r"(?m)^[\s`]*DONE warmd/", text):
     out = "waiting:" + bg[-1]
@@ -581,7 +587,9 @@ hook_job() {
   case "$outcome" in waiting:*) echo "$(date '+%F %T') $name: its own background command still runs (${outcome#waiting:}), no stop recorded"; return 0;; esac
   outcome="$(auto_stop "$common" "$name" "$here" "$outcome")"   # failed or red: next tier queued for warmd watch
   if [ "$outcome" = handoff ]; then   # a fresh agent continues, the task is not done
-    git remote get-url origin >/dev/null 2>&1 && git push -q -u origin HEAD 2>/dev/null
+    # push=off in the project's warmd.conf keeps worker branches local, here as in warmd finish and warmd handoff
+    local c v=""; for c in "$here/warmd.conf" "$here"/*/warmd.conf; do [ -f "$c" ] && { conf_key_r "$c" push; v="$REPLY"; break; }; done
+    [ "$v" = off ] || { git remote get-url origin >/dev/null 2>&1 && git push -q -u origin HEAD 2>/dev/null; }
     hook_cool; return 0
   fi
   bash "$WARMD_HOME/bin/warmd" finish --tokens "$tokens" --calls "$calls" --outcome "$outcome"
