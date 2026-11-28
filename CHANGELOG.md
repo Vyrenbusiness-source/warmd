@@ -5,6 +5,10 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- test: test= is a template with {test} and {godot} (ONLY={test}.gd {godot} ... -s tests/_run_only.gd), one cached and queued engine start per named test; test_fail= and test_ok= judge its output after exit 0; test_alone= tests take every heavy slot and their red is not cached (ATTRITION workers bypassed warmd, "no runner matches"; a 0.5 ms UI test read 0.78 ms beside other engines)
+- merge: the gate takes a test list (--gate-tests, gate_tests=, the Done when tests of each merged task), runs it in parallel through the heavy queue and a red test_alone test once more alone ("red only under load"); a merge that changed a sound, image or model imports first (the lead needed --no-gate plus a hand-written gate script; the gate played stale .ogg files)
+- handoff: tool calls alone no longer force a handoff while the context is small (handoff_calls, handoff_pct); the note carries the changed files, the files read, the last red run with its error lines and --cmd/--read; the agent's handoff after the automatic one is the same round (22 agent runs for 9 tasks, the fourth handoff was refused after two real ones)
+- finish: the line says where the branch went (pushed to origin/<branch>, kept local, NOT pushed); push=off keeps worker branches local in finish, handoff and the stop hook
 - run --heavy: any command through the heavy queue (RAM, slot, disk) with one "WAIT slot 2/2 busy: <holders>" line after 30 s; heavy_cmd=<regex> lets the hook send a project's own engine calls there, the task file says so (ten agents ran up to ten Godot processes at once outside the queue)
 - test: a Godot project runs test= from warmd.conf, a name that matches no runner fails at once, the WarmdTest search skips hidden folders (401 s over 56 old checkouts, now 7 s); a wait or run of 30 s prints its reason; a run mark whose pid was reused no longer keeps warmd state ACTIVE
 - route: top_words also raise a read-only task (files: none), umlauts match as ä/ae in any case, a task line may fix its tier with a fifth field tier=top (a strict review landed on mid)

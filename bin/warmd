@@ -86,7 +86,7 @@ Agents
   warmd report                 cost per tier and what escalation wasted
   warmd board                  all worktrees at a glance
   warmd watch [minutes]        run in the background, ends when an agent stalls or the batch is over
-  warmd merge <branch>...      safe merge into the base branch, one gate for all, rolls back on red; --no-gate
+  warmd merge <branch>...      safe merge into the base branch, one gate for all, rolls back on red; --no-gate, --gate-tests a,b
   warmd merge --continue       finish a merge after you resolved its conflicts
   warmd batch-done             end the batch, the shared checkout opens again
 
