@@ -5,6 +5,10 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split: a reused Godot worktree no longer plays old assets: an import whose source_md5 no longer matches its file is copied from the base when the base has the same import, else the worktree is imported; the line says "took N newer imports from the base" (a test played the old recordings, .godot/imported was older than the merged audio)
+- split prints one `OK <task>: <worktree>` line per task: a reused worktree keeps the folder name of an older task (ton-abgleich lived in einsatz-auftraege) and callers grepped git worktree list for the path
+- split: reusing a worktree checks every old worktree with builtins first and runs git only for the ones that pass (nine program starts per old worktree before: 40 old worktrees 21 s, now 8 s per 2-task split); a Godot worktree gets its .godot by one robocopy with 16 threads (766 MB: 8 s with cp -R, 3 s); a step over 10 s prints one "WAIT split <task>: <step> (Ns)" line (WARMD_SPLIT_SAY)
+- split: one git worktree add per task, never a blind second one; a worktree git made despite a non-zero exit (a failing post-checkout hook) is taken, a task whose branch lives in a folder of an older task gets that worktree. A task that gets no worktree is named in a FAIL line with the reason, the next lines still split and the summary lists OK/FAIL per task (a second task was lost behind "already used by worktree")
 - split: a task whose branch is merged into base or gone owns no files any more, also without its finished line; a task with no commit yet still owns them (warmd-batch-from records its start). The GAP line names the owner ("already owned in this batch" although the owners were merged long ago)
 - --version names the commit of a git install: warmd 0.6.4 (14cd872) (warmd update moved the install, the line stayed the same)
 - test: test= is a template with {test} and {godot} (ONLY={test}.gd {godot} ... -s tests/_run_only.gd), one cached and queued engine start per named test; test_fail= and test_ok= judge its output after exit 0; test_alone= tests take every heavy slot and their red is not cached (ATTRITION workers bypassed warmd, "no runner matches"; a 0.5 ms UI test read 0.78 ms beside other engines)
@@ -31,6 +35,8 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 - disk --free removes merged worktrees without own work and frees the caches of the rest, also ignored target/, node_modules/, dist/ (255 old worktrees, 53 GB, gave nothing back); merges free those build folders too
 
 ### Added
+- quick "<message>" [-- <test command>]: a fix of at most quick_lines (30) lines straight on the base branch of the shared checkout, under the merge lock, committed on a green gate and rolled back on red with the change kept as a patch (small fixes took 10 to 25 minutes through split and an agent)
+- where-task <name>: the worktree of a task as one path, without a name every task with its worktree
 - resume and reboot: a one-shot Startup entry starts Claude Code on a handoff after sign-in; reboot --if-starved restarts the PC only with reboot=1, resume armed and RAM below ram_free_min in 3 looks over 3 minutes
 
 ## [0.6.4] - 2026-11-27

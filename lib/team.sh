@@ -239,20 +239,30 @@ wt_taken() { # path branch -> 0 when another task still owns it
   [ -f "$(ledger_taskdir)/$t.md" ] && [ ! -f "$common/warmd-auto/done/$t" ] && return 0
   return 1
 }
+# wt_pwd_r <dir>: REPLY = the folder in the shell's own spelling, as cd && pwd gives it, without a subshell
+wt_pwd_r() { local here="$PWD"; REPLY=""; builtin cd -- "$1" 2>/dev/null || return 1; REPLY="$PWD"; builtin cd -- "$here" || :; }
+# A worktree to reuse for a new task. Builtin checks first, programs only for the worktrees that pass them: with 40 old
+# worktrees a split spent 26 of its 32 s here, a git status, a merge-base and six more program starts for every one
+# (125 worktrees in a game project: 30 to 120 s per split). Merged branches come from one for-each-ref.
 wt_reuse() { # name
-  local name="$1" p br base main; base="$(base_branch)"; main="$(git -C "$GIT_ROOT" worktree list --porcelain | sed -n '1s/^worktree //p')"
-  # A worktree that already holds this task's branch keeps it and its commits: earlier work is never reset.
-  while IFS='|' read -r p br; do
-    [ "$br" = "warmd/$name" ] && [ "$p" != "$main" ] || continue
-    wt_fresh "$p" "$name"
-    echo "$p"; return 0
-  done < <(git -C "$GIT_ROOT" worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} /^branch /{b=$2; sub("refs/heads/","",b); print p"|"b}')
+  local name="$1" p br base main common taskdir t l pr="${rel-$(rel_project)}"   # rel: the caller wt_create knows it
+  local -A merged=() inbatch=()
+  base="$(base_branch)"; main="$(git -C "$GIT_ROOT" worktree list --porcelain | sed -n '1s/^worktree //p')"
+  common="$(git -C "$GIT_ROOT" rev-parse --path-format=absolute --git-common-dir)"; taskdir="$(ledger_taskdir)"
+  while IFS= read -r l; do l="${l%$'\r'}"; merged[${l#refs/heads/}]=1; done < <(git -C "$GIT_ROOT" for-each-ref --merged "$base" --format='%(refname)' refs/heads/ 2>/dev/null)
+  if [ -f "$common/warmd-batch" ]; then while IFS= read -r l || [ -n "$l" ]; do [ -n "$l" ] && inbatch[$l]=1; done < "$common/warmd-batch"; fi
   while IFS='|' read -r p br; do
     [ "$br" = "$base" ] && continue
     [ "$p" = "$main" ] && continue
+    [ -n "${merged[$br]+x}" ] || continue   # its HEAD is not in base: work of its own
+    a_has_cache "$p${pr:+/$pr}" || continue
+    t="${br#warmd/}"
+    # an unfinished task owns it: a task file of that name and no warmd finish marker
+    [ "$t" != "$br" ] && [ -f "$taskdir/$t.md" ] && [ ! -f "$common/warmd-auto/done/$t" ] && continue
     # git prints C:/x, the shell uses /c/x: compare one form, or two tasks land in one worktree
-    case " ${USED_WT:-} " in *" $(cd "$p" && pwd) "*) continue;; esac
-    grep -qxF "$(cd "$p" && pwd)" "$(git -C "$GIT_ROOT" rev-parse --path-format=absolute --git-common-dir)/warmd-batch" 2>/dev/null && continue   # an agent of the running batch works there
+    wt_pwd_r "$p" || continue
+    case " ${USED_WT:-} " in *" $REPLY "*) continue;; esac
+    [ -n "${inbatch[$REPLY]+x}" ] && continue   # an agent of the running batch works there
     wt_taken "$p" "$br" && continue
     wt_free "$p" || continue
     git -C "$p" checkout -q -- . 2>/dev/null
@@ -267,18 +277,58 @@ wt_reuse() { # name
   return 1
 }
 
+# wt_of_branch <branch>: REPLY = the worktree that has <branch> checked out, empty when none. One git call.
+wt_of_branch() {
+  local l p=""; REPLY=""
+  while IFS= read -r l; do
+    case "$l" in "worktree "*) p="${l#worktree }";; "branch refs/heads/$1") REPLY="$p"; return 0;; esac
+  done < <(git -C "$GIT_ROOT" worktree list --porcelain 2>/dev/null | tr -d '\r')
+  return 1
+}
+wt_registered() { # path -> 0 when git knows it as a worktree
+  local l p
+  while IFS= read -r l; do
+    case "$l" in "worktree "*) p="${l#worktree }"; { [ "$p" = "$1" ] || [ "$p" -ef "$1" ]; } && return 0;; esac
+  done < <(git -C "$GIT_ROOT" worktree list --porcelain 2>/dev/null | tr -d '\r')
+  return 1
+}
+# wt_add <path> <branch>: one git worktree add, never a blind second one. git can register the worktree and still exit
+# non-zero (a post-checkout hook that fails, a checkout error after the folder was written): the old fallback add then
+# said "fatal: 'warmd/<name>' is already used by worktree at <path>", split stopped and every later task was lost.
+# After a failed add the state decides: <branch> checked out at <path> is a worktree, the task goes on.
+# The reason of a real failure (its last fatal: line) goes into .warmd/split.why for the FAIL line of the task.
+wt_add() { # path branch
+  local p="$1" b="$2" out rc
+  mkdir -p "${p%/*}"
+  if git -C "$GIT_ROOT" rev-parse -q --verify "refs/heads/$b" >/dev/null; then out="$(git -C "$GIT_ROOT" worktree add -q "$p" "$b" 2>&1)"; rc=$?
+  else out="$(git -C "$GIT_ROOT" worktree add -q -b "$b" "$p" HEAD 2>&1)"; rc=$?; fi
+  [ $rc = 0 ] && return 0
+  local l why=""   # the last fatal/error line says why, warnings before it do not
+  while IFS= read -r l; do case "$l" in fatal:*|error:*) why="$l";; esac; [ -n "$why" ] || why="$l"; done <<< "$out"
+  if wt_of_branch "$b" && { [ "$REPLY" = "$p" ] || [ "$REPLY" -ef "$p" ]; }; then
+    echo "(worktree ${p##*/}: git worktree add ended with exit $rc${why:+ ($why)}, but the worktree is there)" >&2; return 0
+  fi
+  mkdir -p "$STATE" 2>/dev/null; printf '%s\n' "${why:-git worktree add ended with exit $rc}" > "$STATE/split.why" 2>/dev/null
+  return 1
+}
 # A new worktree is useless until its slow caches exist: the adapter copies or links them (Library, .godot, node_modules).
 wt_create() { # name
-  local name="$1" wt branch src rel
+  local name="$1" wt branch src rel main
   wt="$(worktree_dir)/$name"; branch="warmd/$name"
   rel="$(rel_project)"; src="$PROJECT"
-  # The folder of this name holds another task's branch that is still owned: that task keeps it, this one gets a new folder
+  # The worktree that already holds this task's branch, whatever its folder is called (split reuses folders under older
+  # task names): a new folder for it ended in "already used by worktree".
+  main="$(git -C "$GIT_ROOT" worktree list --porcelain | sed -n '1s/^worktree //p')"
+  if wt_of_branch "$branch" && [ -d "$REPLY" ] && [ "$REPLY" != "$main" ]; then
+    wt="$REPLY"; wt_fresh "$wt" "$name"; wt_seed "$src" "$wt${rel:+/$rel}"; echo "$wt"; return 0
+  fi
+  # The folder of this name holds another task's branch that is still owned, or is no worktree at all (a removed worktree
+  # left files git could not delete): that folder stays as it is, this task gets a new one
   if [ -d "$wt" ]; then
     local cur; cur="$(git -C "$wt" branch --show-current 2>/dev/null)"
-    if [ -n "$cur" ] && [ "$cur" != "$branch" ] && { wt_taken "$wt" "$cur" || ! git -C "$wt" merge-base --is-ancestor HEAD "$(base_branch)" 2>/dev/null; }; then
-      wt="$wt-$(date +%s)"; echo "(worktree folder $name holds $cur, still owned: using ${wt##*/})" >&2
-      mkdir -p "$(worktree_dir)"
-      git -C "$GIT_ROOT" worktree add -q -b "$branch" "$wt" HEAD 2>/dev/null || git -C "$GIT_ROOT" worktree add -q "$wt" "$branch" || return 1
+    if ! wt_registered "$wt" || { [ -n "$cur" ] && [ "$cur" != "$branch" ] && { wt_taken "$wt" "$cur" || ! git -C "$wt" merge-base --is-ancestor HEAD "$(base_branch)" 2>/dev/null; }; }; then
+      wt="$wt-$(date +%s)"; echo "(worktree folder $name holds ${cur:-no worktree}, kept: using ${wt##*/})" >&2
+      wt_add "$wt" "$branch" || return 1
       wt_seed "$src" "$wt${rel:+/$rel}"
       echo "$wt"; return 0
     fi
@@ -287,15 +337,16 @@ wt_create() { # name
   if [ -d "$wt" ]; then wt_fresh "$wt" "$name"; wt_seed "$src" "$wt${rel:+/$rel}"; echo "$wt"; return 0; fi
   if wt="$(wt_reuse "$name")"; then wt_seed "$src" "$wt${rel:+/$rel}"; echo "$wt"; return 0; fi
   wt="$(worktree_dir)/$name"
-  mkdir -p "$(worktree_dir)"
-  git -C "$GIT_ROOT" worktree add -q -b "$branch" "$wt" HEAD 2>/dev/null || git -C "$GIT_ROOT" worktree add -q "$wt" "$branch" || return 1
+  wt_add "$wt" "$branch" || return 1
   wt_seed "$src" "$wt${rel:+/$rel}"
   echo "$wt"
 }
 # The caches of a new or reused worktree, then what the adapter needs to run there at once (Godot: ignored .import
 # files, a current class cache). stdout is the worktree path of wt_create: anything said goes to stderr.
 wt_seed() { # base project, worktree project
+  phase "WAIT split ${2##*/}: copying the engine cache into the worktree"
   a_seed "$1" "$2" >/dev/null 2>&1; seed_links "$1" "$2"; worktree_links "$1" "$2"
+  phase "WAIT split ${2##*/}: preparing the worktree for its engine"
   [ "$(type -t a_wt_ready)" = function ] && a_wt_ready "$1" "$2" >&2
   return 0
 }
@@ -890,12 +941,22 @@ batch_fresh() { # common
   : > "$1/warmd-batch"; rm -f "$1/warmd-batch-from" "$1/warmd-batch-scenes" "$1/warmd-batch-dead" "$1/warmd-batch-dropped" "$1/warmd-batch-done" "$1/warmd-auto/queue"; : > "$1/warmd-batch-start"
 }
 
+# split_failed <name> <reason>: the task gets no agent, its place and its files are free again, the summary names it
+split_failed() {
+  echo "FAIL $1: $2"
+  SPLIT_SUM="${SPLIT_SUM}FAIL $1: $2"$'\n'; SPLIT_FAILED="$SPLIT_FAILED $1"
+  own="${own%"- $1: ${files:-none}"$'\n'}"; running=$((running-1))
+}
 team_split() {
   need_git
+  SPLIT_SUM=""; SPLIT_FAILED=""
   local file="${1:-}" name goal check files ftier="" tier wt sc seen="" s o f n=0 bad=0 batch append=0 running=0 cap own="" waited=0 rel
   rel="$(rel_project)"
   [ -f "$file" ] || { echo "warmd split <file>, lines: name | goal | done check | files"; return 2; }
   ledger_cost_gate || return 2
+  # A step of 10 s (WARMD_SPLIT_SAY) says once what split waits for: a split that sat silent past the 120 s
+  # of a foreground call looked hung while it copied a cache, waited for a heavy slot or walked old worktrees.
+  WARMD_PHASE_SAY="${WARMD_SPLIT_SAY:-10}" phase_start "WAIT split: reading $file"
   batch="$(git -C "$PROJECT" rev-parse --path-format=absolute --git-common-dir)/warmd-batch"
   # A batch already runs: append to it. Overwriting would drop its worktrees from watch and the batch guard.
   if [ -f "$batch" ]; then batch_prune "${batch%/warmd-batch}"; append=1; running="$(team_running "$batch")"; seen="$(shared_owned)"; fi
@@ -920,6 +981,7 @@ team_split() {
     n=$((n+1))
   done 3< <(tr -d '\r' < "$file")
   [ $bad = 0 ] || { echo "FAIL fix the gaps, nothing was created"; return 1; }
+  phase "WAIT split: a merge of this project"
   merge_wait
   [ $append = 1 ] || batch_fresh "${batch%/warmd-batch}"
   while IFS= read -r line <&3; do
@@ -947,13 +1009,24 @@ team_split() {
     fi
     # A worktree without its engine cache gets a copy: only with room for it plus disk_min_mb, after freeing finished ones
     if [ -n "$files" ] && [ "$files" != none ] && disk_cache_name && [ ! -d "$(worktree_dir)/$name${rel:+/$rel}/$REPLY" ] && ! disk_room "$PROJECT" 1 "$(dirname "$GIT_ROOT")"; then
+      phase "WAIT split $name: freeing the caches of finished worktrees, the disk is short"
       disk_reclaim
       if ! disk_room "$PROJECT" 1 "$(dirname "$GIT_ROOT")"; then
         echo "WAIT $name: disk short, $REPLY. Split it again when space is free"; waited=$((waited+1)); running=$((running-1)); continue
       fi
     fi
-    if [ -n "$files" ] && [ "$files" != none ] && ! { [ $append = 1 ] && batch_has "$batch" "$name"; }; then wt_old_renew "$name" || { echo "FAIL worktree $name: old branch warmd/$name could not move to $(base_branch)"; return 1; }; fi
-    if [ -z "$files" ] || [ "$files" = none ]; then wt="$GIT_ROOT"; else wt="$(wt_create "$name")" || { echo "FAIL worktree $name"; return 1; }; USED_WT="${USED_WT:-} $(cd "$wt" && pwd)"; fi
+    if [ -n "$files" ] && [ "$files" != none ] && ! { [ $append = 1 ] && batch_has "$batch" "$name"; }; then
+      wt_old_renew "$name" || { split_failed "$name" "old branch warmd/$name could not move to $(base_branch)"; continue; }
+    fi
+    # One task that gets no worktree never costs the others theirs: it is named in the summary, the next line goes on
+    if [ -z "$files" ] || [ "$files" = none ]; then wt="$GIT_ROOT"
+    else
+      rm -f "$STATE/split.why"
+      phase "WAIT split $name: its worktree (git worktree add, or a free one reused)"
+      wt="$(wt_create "$name")" || { split_failed "$name" "worktree not created: $(cat "$STATE/split.why" 2>/dev/null || echo "git worktree add failed")"; continue; }
+      USED_WT="${USED_WT:-} $(cd "$wt" && pwd)"
+    fi
+    phase "WAIT split $name: task file"
     write_task "$name" "$tier" "$goal" "$check" "$files" "$wt"
     # The commit this task starts on: until its branch moves past it the task owns its files, also when base moved on
     [ -z "$files" ] || [ "$files" = none ] || printf '%s	%s
@@ -969,9 +1042,15 @@ team_split() {
       prewarm "$wt"
     fi
     printf '%s\n' "$tier" > "$STATE/tasks/$name.tier"
+    # The path in every line: split reuses folders named after older tasks (ton-abgleich lived in einsatz-auftraege)
+    SPLIT_SUM="${SPLIT_SUM}OK $name: $(native_path "$wt")$([ "$wt" = "$GIT_ROOT" ] && echo " (read only, the shared checkout)")"$'\n'
   done 3< <(tr -d '\r' < "$file")
   if [ $append = 1 ]; then shared_add "$own"; else shared_start "$own"; fi
-  echo "OK $((n-waited)) tasks split$([ $waited = 0 ] || echo ", $waited waiting"). Start now, in the background: warmd watch"
+  rm -f "$STATE/split.why"
+  printf '%s' "$SPLIT_SUM"
+  local -a fl=($SPLIT_FAILED); local failed=${#fl[@]}
+  echo "OK $((n-waited-failed)) tasks split$([ $waited = 0 ] || echo ", $waited waiting")$([ "$failed" = 0 ] || echo ", $failed failed:$SPLIT_FAILED"). Start now, in the background: warmd watch"
+  [ "$failed" = 0 ]
 }
 
 team_escalate() {
