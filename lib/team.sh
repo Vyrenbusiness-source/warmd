@@ -999,13 +999,18 @@ team_finish() {
   # DONE with an outcome other than failed or escalated: the task waits for the merge. No stop may escalate or restart it.
   case " $* " in *" --outcome failed "*|*" --outcome escalated "*) ;; *) local fb; fb="$(git -C "$GIT_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/warmd-auto/done"; local fn="${br#warmd/}"; mkdir -p "$fb" && : > "$fb/${fn//\//-}";; esac   # fix/x: one file fix-x, no folder that is not there
   finish_stop_runs
-  git -C "$GIT_ROOT" remote get-url origin >/dev/null 2>&1 && finish_base_sync "$base"
+  [ "${CFG_push:-}" = off ] || { git -C "$GIT_ROOT" remote get-url origin >/dev/null 2>&1 && finish_base_sync "$base"; }
   sha="$(git -C "$GIT_ROOT" rev-parse --short HEAD)"
   ahead="$(git -C "$GIT_ROOT" rev-list --count "$(base_branch)..HEAD" 2>/dev/null || echo '?')"
   dirty="$(wt_work "$GIT_ROOT" | wc -l | tr -d ' ')"   # new files count too: work never added is lost at the merge
-  if git -C "$GIT_ROOT" remote get-url origin >/dev/null 2>&1; then git -C "$GIT_ROOT" push -q -u origin "$br" 2>/dev/null && up=pushed || up=NOT_pushed; else up=local; fi
+  # Where the branch goes is said in the line: pushed to origin/<branch> (the worker branch, never the base), kept local by
+  # push=off in warmd.conf (a lead whose rule is "no push without approval"), not pushed when the push failed.
+  if [ "${CFG_push:-}" = off ]; then up="kept local (push=off in warmd.conf)"
+  elif git -C "$GIT_ROOT" remote get-url origin >/dev/null 2>&1; then
+    if git -C "$GIT_ROOT" push -q -u origin "$br" 2>/dev/null; then up="pushed to origin/$br"; else up="NOT pushed (git push to origin/$br failed)"; fi
+  else up="local (no origin)"; fi
   # The open PR of the branch conflicts (main moved after a ship): GitHub runs no CI for it, say so now (lib/ship.sh)
-  [ "$up" = pushed ] && command -v gh >/dev/null 2>&1 && type ci_conflict >/dev/null 2>&1 && ci_conflict "$br"
+  [ "$up" = "pushed to origin/$br" ] && command -v gh >/dev/null 2>&1 && type ci_conflict >/dev/null 2>&1 && ci_conflict "$br"
   last="$(sed -n '2p' "$RUN/result.txt" 2>/dev/null | tr -d '\r' | cut -c1-70)"
   # finish is the task's own "done": mark it finished in the batch, also when its agent was stopped and no stop hook ran,
   # so the next split frees its files once it is merged

@@ -587,7 +587,9 @@ hook_job() {
   case "$outcome" in waiting:*) echo "$(date '+%F %T') $name: its own background command still runs (${outcome#waiting:}), no stop recorded"; return 0;; esac
   outcome="$(auto_stop "$common" "$name" "$here" "$outcome")"   # failed or red: next tier queued for warmd watch
   if [ "$outcome" = handoff ]; then   # a fresh agent continues, the task is not done
-    git remote get-url origin >/dev/null 2>&1 && git push -q -u origin HEAD 2>/dev/null
+    # push=off in the project's warmd.conf keeps worker branches local, here as in warmd finish and warmd handoff
+    local c v=""; for c in "$here/warmd.conf" "$here"/*/warmd.conf; do [ -f "$c" ] && { conf_key_r "$c" push; v="$REPLY"; break; }; done
+    [ "$v" = off ] || { git remote get-url origin >/dev/null 2>&1 && git push -q -u origin HEAD 2>/dev/null; }
     hook_cool; return 0
   fi
   bash "$WARMD_HOME/bin/warmd" finish --tokens "$tokens" --calls "$calls" --outcome "$outcome"

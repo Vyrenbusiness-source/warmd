@@ -73,7 +73,7 @@ team_handoff() {
     fi
   fi
   [ "$round" -le 3 ] || { echo "FAIL $name was handed off 3 times, split it or ask a human"; return 1; }
-  git -C "$GIT_ROOT" push -q -u origin HEAD 2>/dev/null
+  [ "${CFG_push:-}" = off ] || git -C "$GIT_ROOT" push -q -u origin HEAD 2>/dev/null
   local base; base="$(base_branch)"
   {
     echo "## Handoff $round, $(git -C "$GIT_ROOT" branch --show-current) at $(git -C "$GIT_ROOT" rev-parse --short HEAD)"
