@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split: a reused Godot worktree no longer plays old assets: an import whose source_md5 no longer matches its file is copied from the base when the base has the same import, else the worktree is imported; the line says "took N newer imports from the base" (a test played the old recordings, .godot/imported was older than the merged audio)
 - split prints one `OK <task>: <worktree>` line per task: a reused worktree keeps the folder name of an older task (ton-abgleich lived in einsatz-auftraege) and callers grepped git worktree list for the path
 - split: reusing a worktree checks every old worktree with builtins first and runs git only for the ones that pass (nine program starts per old worktree before: 40 old worktrees 21 s, now 8 s per 2-task split); a Godot worktree gets its .godot by one robocopy with 16 threads (766 MB: 8 s with cp -R, 3 s); a step over 10 s prints one "WAIT split <task>: <step> (Ns)" line (WARMD_SPLIT_SAY)
 - split: one git worktree add per task, never a blind second one; a worktree git made despite a non-zero exit (a failing post-checkout hook) is taken, a task whose branch lives in a folder of an older task gets that worktree. A task that gets no worktree is named in a FAIL line with the reason, the next lines still split and the summary lists OK/FAIL per task (a second task was lost behind "already used by worktree")

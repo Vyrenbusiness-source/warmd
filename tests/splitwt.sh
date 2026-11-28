@@ -82,6 +82,41 @@ expect "a slow worktree add prints one WAIT line" '^WAIT split q2: its worktree 
 expect "one line for the step, not one per poll" '^1$' "$(echo "$out" | grep -c '^WAIT split q2: its worktree')"
 rm -f .git/hooks/post-checkout
 
+# (6) Godot: a reused worktree kept the import cache of its older task. After the checkout to the base, an audio file
+# merged since then had an import with the old source_md5 and a test played the old recording. The base's import of
+# the same file is copied; with no such import in the base the worktree is imported. A stub engine counts imports.
+S="$TMP/engine"; mkdir -p "$S"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = --import ] && echo x >> "%s/imports"; done; exit 0\n' "$S" > "$S/godot"; chmod +x "$S/godot"
+export WARMD_GODOT="$S/godot"
+md5of() { md5sum "$1" | cut -d' ' -f1; }
+imp_of() { # project file content: the engine's import of <file> as it is now
+  printf 'source_md5="%s"\ndest_md5="x"\n' "$(md5of "$1/$2")" > "$1/.godot/imported/s.ogg-abc.md5"; echo "$3" > "$1/.godot/imported/s.ogg-abc.oggvorbisstr"
+}
+mkdir -p "$TMP/game"; cd "$TMP/game" || exit 1
+git init -q -b main .; git config user.name t; git config user.email t@example.com; git config core.autocrlf false
+printf '[application]\nconfig/name="t"\n' > project.godot; printf '.warmd\n.godot/\n*.import\n' > .gitignore
+mkdir -p art .godot/imported; echo v1 > art/s.ogg; echo 'extends Node' > a.gd; echo 'extends Node' > b.gd
+printf '[remap]\nimporter="oggvorbisstr"\ndest_files=["res://.godot/imported/s.ogg-abc.oggvorbisstr"]\n' > art/s.ogg.import
+git add -A; git commit -qm v1; imp_of . art/s.ogg imp-v1
+gwt="$TMP/.warmd-worktrees/game"
+git worktree add -q -b warmd/old "$gwt/old" HEAD; cp -R .godot "$gwt/old/.godot"; cp art/s.ogg.import "$gwt/old/art/"
+echo v2 > art/s.ogg; git commit -qam v2; imp_of . art/s.ogg imp-v2
+printf 'g1 | goal | y | a.gd\n' > g1.txt
+out="$("$WARMD" split g1.txt 2>&1)"
+expect "the free Godot worktree is reused" '^OK g1: .*/old$' "$out"
+expect "the base's newer import is copied" '^imp-v2$' "$(cat "$gwt/old/.godot/imported/s.ogg-abc.oggvorbisstr")"
+expect "split says it took the import" 'took 1 newer imports from the base' "$out"
+expect "a copied import needs no engine" '^0$' "$(grep -c . "$S/imports" 2>/dev/null || echo 0)"
+"$WARMD" batch-done >/dev/null
+# the base has no import of the new file either (both caches name v2, the checkout brings v3): imported once
+git worktree add -q -b warmd/old2 "$gwt/old2" HEAD; cp -R .godot "$gwt/old2/.godot"; cp art/s.ogg.import "$gwt/old2/art/"
+echo v3 > art/s.ogg; git commit -qam v3
+printf 'g2 | goal | y | b.gd\n' > g2.txt
+out="$("$WARMD" split g2.txt 2>&1)"
+expect "an import older than its file and no donor: the worktree is imported" 'imported: 1 imports were older than their files' "$out"
+expect "the engine ran one import" '^1$' "$(grep -c . "$S/imports" 2>/dev/null || echo 0)"
+unset WARMD_GODOT
+
 rm -rf "$TMP"
 [ $fails = 0 ] && echo "splitwt: all ok" || echo "splitwt: $fails failed"
 [ $fails = 0 ]

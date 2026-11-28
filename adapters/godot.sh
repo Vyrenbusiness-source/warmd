@@ -285,11 +285,70 @@ godot_ignored_imports() { # project
   done < <(git -C "$src" ls-files --others --ignored --exclude-standard -- '*.import' 2>/dev/null </dev/null | tr -d '')
   return 0
 }
+# godot_wt_imports <base project> <worktree project>: brings the worktree's .godot/imported up to its files.
+# A reused worktree kept the import cache of its older task: after the checkout to the base, audio and textures merged
+# since then had an import whose source_md5 no longer matched (a test played the OLD recordings, Godot run headless
+# with --script imports nothing). Every import the base holds in another version than the worktree, and every asset
+# the checkout changed (git diff HEAD@{1} HEAD), is checked with one md5sum: an import the base made from the same file
+# with the same .import settings is copied, one no checkout can give stays stale and makes a_wt_ready import.
+# REPLY = "<copied> <stale>". Two greps, three git calls and one md5sum, no program per file.
+godot_wt_imports() { # base dst
+  local src="$1" dst="$2" l k v rel imp dest name md5f h n=0 st=0
+  local -A sm=() dm=() cand=() srcof=() sum=()
+  local -a take=()
+  REPLY="0 0"
+  [ -d "$src/.godot/imported" ] && [ -d "$dst/.godot/imported" ] || return 0
+  [ "$src/.godot/imported" -ef "$dst/.godot/imported" ] && return 0
+  while IFS= read -r l; do k="${l%%:source_md5=*}"; v="${l#*:source_md5=\"}"; sm[${k##*/}]="${v%%\"*}"; done < <(grep -r -H '^source_md5=' --include='*.md5' "$src/.godot/imported" 2>/dev/null | tr -d '\r')
+  while IFS= read -r l; do k="${l%%:source_md5=*}"; v="${l#*:source_md5=\"}"; dm[${k##*/}]="${v%%\"*}"; done < <(grep -r -H '^source_md5=' --include='*.md5' "$dst/.godot/imported" 2>/dev/null | tr -d '\r')
+  for k in "${!sm[@]}"; do [ "${dm[$k]-}" = "${sm[$k]}" ] || cand[$k]=1; done
+  # assets this worktree's last checkout changed: their import may be old on both sides
+  local -A moved=()
+  while IFS= read -r l; do [ -n "$l" ] && moved[$l]=1; done < <(git -C "$dst" diff --name-only --relative "HEAD@{1}" HEAD 2>/dev/null | tr -d '\r')
+  [ ${#cand[@]} -gt 0 ] || [ ${#moved[@]} -gt 0 ] || return 0
+  # md5 file of a candidate: the dest_files line of its .import file (x.png-<hash>.ctex -> x.png-<hash>.md5). The
+  # .import files come from git (index and untracked cache), read only where the asset's file name matches a
+  # candidate: a grep over the worktree walked every folder and took 10 s in a game project.
+  local -A byname=()
+  while IFS= read -r imp; do
+    imp="${imp%$'\r'}"; case "/$imp" in */.godot/*|*/.claude/worktrees/*|*/.warmd-worktrees/*|*/.warmd/*) continue;; esac
+    rel="${imp%.import}"; byname[${rel##*/}]+="$rel"$'\n'
+  done < <(git -C "$dst" ls-files -c -o --exclude-standard -- '*.import' 2>/dev/null; git -C "$dst" ls-files -o -i --exclude-standard -- '*.import' 2>/dev/null)
+  for rel in "${!moved[@]}"; do [ -f "$dst/$rel.import" ] && cand["@$rel"]=1; done
+  for k in "${!cand[@]}"; do
+    if [ "${k:0:1}" = @ ]; then l="${k#@}"$'\n'; else l="${byname[${k%-*}]-}"; fi
+    while IFS= read -r rel; do
+      [ -n "$rel" ] && [ -f "$dst/$rel" ] || continue
+      dest=""
+      while IFS= read -r imp; do case "$imp" in dest_files=*) dest="${imp#*\"res://}"; dest="${dest%%\"*}"; break;; esac; done < "$dst/$rel.import"
+      case "$dest" in .godot/imported/?*) ;; *) continue;; esac   # dest_files=[] (keep, skip): nothing imported
+      name="${dest##*/}"; md5f="${name##*-}"; md5f="${name%-*}-${md5f%%.*}.md5"
+      [ "${k:0:1}" = @ ] || [ "$md5f" = "$k" ] || continue
+      srcof[$md5f]="$rel"
+    done <<< "$l"
+  done
+  [ ${#srcof[@]} -gt 0 ] || return 0
+  # one md5sum: the worktree's files and both sides' .import settings
+  while IFS= read -r l; do
+    h="${l%% *}"; h="${h#\\}"; k="${l#* }"; k="${k#[ *]}"; sum[$k]="$h"   # "<md5>  path", Git Bash: "<md5> *path"
+  done < <(for k in "${!srcof[@]}"; do rel="${srcof[$k]}"; printf '%s\n' "$dst/$rel" "$dst/$rel.import"; [ -f "$src/$rel.import" ] && printf '%s\n' "$src/$rel.import"; done | xargs -d '\n' md5sum 2>/dev/null | tr -d '\r')
+  for k in "${!srcof[@]}"; do
+    rel="${srcof[$k]}"; h="${sum[$dst/$rel]-}"
+    [ -n "$h" ] || continue
+    [ "${dm[$k]-}" = "$h" ] && continue   # the worktree's import is current
+    if [ "${sm[$k]-}" = "$h" ] && [ -n "${sum[$src/$rel.import]-}" ] && [ "${sum[$src/$rel.import]}" = "${sum[$dst/$rel.import]-}" ]; then
+      for v in "$src/.godot/imported/${k%.md5}".*; do [ -f "$v" ] && take+=("$v"); done; n=$((n + 1))
+    else st=$((st + 1)); fi
+  done
+  [ ${#take[@]} -eq 0 ] || cp -f "${take[@]}" "$dst/.godot/imported/" 2>/dev/null || n=0
+  REPLY="$n $st"
+}
 # a_wt_ready <base project> <worktree project>: a worktree of a split must run at once. The .import files are
 # git-ignored in many projects, a worktree has none and every texture fails to load; they are copied from the base
 # checkout where the worktree lacks them (one tar, not a program start per file). A class_name the copied class cache
 # does not know (new since the copy, or brought by a merge of the base) makes every script that names it a parse
-# error: the worktree is imported then. One line on stderr says what was done.
+# error: the worktree is imported then. So is an import older than its file that the base cannot give (godot_wt_imports
+# copies the ones it can). One line on stderr says what was done.
 # The copy reads no stdin, names files only (--no-recursion) and stops after 120 s with a WARN line: split goes on.
 a_wt_ready() { # base dst
   local src="$1" dst="$2" f n=0 list drift say="" cap=120 rc
@@ -306,15 +365,23 @@ a_wt_ready() { # base dst
     else say="copied $n ignored .import files"; fi
   fi
   rm -f "$list"
+  local took stale
+  godot_wt_imports "$src" "$dst"; took="${REPLY% *}"; stale="${REPLY#* }"
+  [ "$took" = 0 ] || say="${say:+$say, }took $took newer imports from the base"
   drift="$(PROJECT="$dst" class_cache_drift)"
-  if [ -n "$drift" ]; then
+  if [ -n "$drift" ] || [ "$stale" != 0 ]; then
+    phase "WAIT split ${dst##*/}: Godot import in the worktree"
     local had="${SLOT:-}"; slot_take >&2   # an import is a heavy run; wt_create runs in a subshell, the slot is given back here
-    godot_import "$dst" || :
+    godot_import "$dst"; rc=$?
     [ -n "$had" ] || { [ -n "${SLOT:-}" ] && rm -rf "$SLOT"; SLOT=""; }
-    drift="$(PROJECT="$dst" class_cache_drift)"
-    if [ -z "$drift" ]; then say="${say:+$say, }imported: class cache current"
-    else say="${say:+$say, }class cache still differs after the import: $(printf '%s
+    [ "$stale" = 0 ] || if [ $rc = 0 ]; then say="${say:+$say, }imported: $stale imports were older than their files"
+      else say="${say:+$say, }$stale imports older than their files, the import ended with exit $rc"; fi
+    if [ -n "$drift" ]; then
+      drift="$(PROJECT="$dst" class_cache_drift)"
+      if [ -z "$drift" ]; then say="${say:+$say, }imported: class cache current"
+      else say="${say:+$say, }class cache still differs after the import: $(printf '%s
 ' "$drift" | head -1)"; fi
+    fi
   fi
   [ -z "$say" ] || echo "(worktree ${dst##*/}: $say)" >&2
   return 0
