@@ -1127,6 +1127,64 @@ merge_rollback() { # start, last commit of this merge
 # them and one player build, not one per branch. Red rolls every branch of the call back. A conflict stops at its branch:
 # resolve it, warmd merge --continue merges the branches after it. --no-gate is for an integration the user released.
 gate_script() { (cd "$PROJECT" && WARMD_BIN="bash $WARMD_HOME/bin/warmd" sh -c "$CFG_gate" 2>&1); }
+# gate_list_r <list> <branch...>: REPLY = the gate tests of this merge, one word each: --gate-tests, gate_tests= in
+# warmd.conf, and once one of them asks for a list, every test_<name> the Done when line of a merged task names that has
+# a file under tests/ or test/ (split writes that line from the task's "done when").
+gate_list_r() {
+  local raw="${1//,/ } ${CFG_gate_tests//,/ }" br f n; shift
+  [ -n "${raw//[[:space:]]/}" ] || { REPLY=""; return 0; }
+  for br in "$@"; do
+    f="$STATE/tasks/${br#warmd/}.md"; [ -f "$f" ] || continue
+    for n in $(sed -n 's/^Done when: //p' "$f" | grep -oE '(^|[^A-Za-z0-9_])test_[A-Za-z0-9_]+' | sed 's/^[^t]//'); do
+      [ -n "$(find "$PROJECT/tests" "$PROJECT/test" -maxdepth 3 -name "$n.*" -print -quit 2>/dev/null)" ] && raw="$raw $n"
+    done
+  done
+  test_names_r "$raw"
+}
+# gate_one <dir> <key> [test]: one warmd test as its own process with its own run folder, output and exit code in <dir>
+gate_one() {
+  local t="${3:-$2}"
+  ( cd "$PROJECT" && WARMD_PROJECT="$PROJECT" WARMD_RUN_SUB="gate-$2" WARMD_IN_MERGE=1 bash "$WARMD_HOME/bin/warmd" test "$t" ) > "$1/$2.out" 2>&1
+  echo $? > "$1/$2.rc"
+}
+# gate_why_r <output>: REPLY = why a gate test is red: the runner's own FAIL line before warmd's "FAIL 12s test" line
+gate_why_r() {
+  REPLY="$(grep -aE '^[[:space:]]*(FAIL|RED|WARN no)' "$1" | grep -avE '^FAIL [0-9]+s ' | head -1 | sed 's/^[[:space:]]*//' | cut -c1-200)"
+  [ -n "$REPLY" ] || REPLY="$(grep -aE -m1 '^FAIL' "$1" | cut -c1-200)"
+  [ -n "$REPLY" ] || REPLY="$(tail -1 "$1" | cut -c1-200)"
+}
+# gate_tests <name...>: every test through warmd test (green cache, heavy queue), at most gate_parallel at once (default:
+# the heavy slots), test_alone ones after them, one by one with every slot. A red test_alone test runs once more alone:
+# green then, the gate says "red only under load" and passes; red again, it is red.
+gate_tests() {
+  local t d r n=0 ok=0 hit=0 rc=0 max first
+  local -a par=() alone=()
+  d="$(mktemp -d)"
+  for t in "$@"; do if test_is_alone "$t"; then alone+=("$t"); else par+=("$t"); fi; done
+  max="${CFG_gate_parallel:-$(slots_max)}"; [ "$max" -ge 1 ] 2>/dev/null || max=1
+  for t in "${par[@]}"; do
+    gate_one "$d" "$t" & n=$((n + 1))
+    [ $n -ge "$max" ] && { wait -n; n=$((n - 1)); }
+  done
+  wait
+  for t in "${alone[@]}"; do gate_one "$d" "$t"; done
+  for t in "${par[@]}" "${alone[@]}"; do
+    r=1; { read -r r < "$d/$t.rc"; } 2>/dev/null
+    if [ "$r" = 0 ]; then ok=$((ok + 1)); grep -q '^OK cached' "$d/$t.out" && hit=$((hit + 1)); continue; fi
+    gate_why_r "$d/$t.out"; first="$REPLY"
+    if test_is_alone "$t" && [ "${CFG_gate_retry:-1}" -ge 1 ] 2>/dev/null; then
+      echo "(gate test $t red, marked test_alone: once more alone)"
+      WARMD_NOCACHE=1 gate_one "$d" "$t.again" "$t"
+      r=1; { read -r r < "$d/$t.again.rc"; } 2>/dev/null
+      if [ "$r" = 0 ]; then echo "WARN gate test $t red only under load: green when run alone, red before: $first"; ok=$((ok + 1)); continue; fi
+      gate_why_r "$d/$t.again.out"; first="also red when run alone: $REPLY"
+    fi
+    echo "FAIL gate test $t: $first"; rc=1
+  done
+  rm -rf "$d"
+  [ $rc = 0 ] && echo "OK gate tests: $ok green$([ $hit -gt 0 ] && echo ", $hit from the cache")"
+  return $rc
+}
 # Wait until no other heavy warmd run on this machine holds a slot, at most gate_quiet_wait seconds (default 300).
 gate_quiet() {
   local d p n t0; t0="$(date +%s)"
@@ -1167,16 +1225,24 @@ merge_wait() {
 
 team_merge() {
   need_git
-  local base out m br start="" mine="" nogate=0 cont=0 brs=() merged=() new=() q="$STATE/merge.queue" i rest
-  for m in "$@"; do case "$m" in --no-gate) nogate=1;; --continue) cont=1;; -*) echo "FAIL unknown option $m"; return 2;; *) brs+=("$m");; esac; done
-  [ $cont = 1 ] || [ ${#brs[@]} -gt 0 ] || { echo "warmd merge <branch>... [--no-gate], after a resolved conflict: warmd merge --continue"; return 2; }
+  local base out m br start="" mine="" nogate=0 cont=0 brs=() merged=() new=() q="$STATE/merge.queue" i rest gt=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-gate) nogate=1;; --continue) cont=1;;
+      --gate-tests=*) gt="${gt:+$gt,}${1#*=}";;
+      --gate-tests) [ -n "${2:-}" ] || { echo "FAIL --gate-tests needs a list: --gate-tests test_a,test_b"; return 2; }; gt="${gt:+$gt,}$2"; shift;;
+      -*) echo "FAIL unknown option $1"; return 2;;
+      *) brs+=("$1");;
+    esac; shift
+  done
+  [ $cont = 1 ] || [ ${#brs[@]} -gt 0 ] || { echo "warmd merge <branch>... [--no-gate] [--gate-tests a,b], after a resolved conflict: warmd merge --continue"; return 2; }
   base="$(base_branch)"
   [ "$(git -C "$GIT_ROOT" branch --show-current)" = "$base" ] || { echo "FAIL merge only from a checkout of $base"; return 2; }
   if [ $cont = 1 ]; then
     br="$(git -C "$GIT_ROOT" name-rev --name-only MERGE_HEAD 2>/dev/null)" || { echo "FAIL no merge open"; return 2; }
     [ -z "$(git -C "$GIT_ROOT" diff --name-only --diff-filter=U)" ] || { echo "FAIL still unresolved:"; git -C "$GIT_ROOT" diff --name-only --diff-filter=U | head -8; return 1; }
     # A merge of several branches stopped here: its start, its gate choice and the branches after this one
-    brs=(); if [ -f "$q" ]; then { read -r start; read -r m; read -r rest; read -r i; } < "$q"; [ "$m" = 1 ] && nogate=1; read -ra brs <<< "$rest"; read -ra merged <<< "$i"; fi
+    brs=(); if [ -f "$q" ]; then { read -r start; read -r m; read -r rest; read -r i; read -r m2; } < "$q"; [ "$m" = 1 ] && nogate=1; [ -n "${m2:-}" ] && gt="${gt:+$gt,}$m2"; read -ra brs <<< "$rest"; read -ra merged <<< "$i"; fi
     [ -n "$start" ] || start="$(git -C "$GIT_ROOT" rev-parse HEAD)"
     git -C "$GIT_ROOT" add -u && git -C "$GIT_ROOT" commit -q --no-edit -m "Merge $br" ${WARMD_TRAILER:+-m "$WARMD_TRAILER"} || { echo "FAIL cannot commit the resolved merge of $br"; return 1; }
     merged+=("$br"); rm -f "$q"
@@ -1203,7 +1269,7 @@ team_merge() {
       # Parallel branches that each add an entry to the same one-line list of project.godot: joined, the merge goes on
       { git -C "$GIT_ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null && merge_godot_lists "$br" && echo "$REPLY"; } || {
       if [ "${WARMD_MERGE_ATOMIC:-0}" != 1 ] && git -C "$GIT_ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null; then
-        printf '%s\n%s\n%s\n%s\n' "$start" "$nogate" "${brs[*]:$((i+1))}" "${merged[*]}" > "$q"
+        printf '%s\n%s\n%s\n%s\n%s\n' "$start" "$nogate" "${brs[*]:$((i+1))}" "${merged[*]}" "$gt" > "$q"
         echo "FAIL conflict in $(echo "$out" | grep -c CONFLICT) files of $br${merged[0]:+ (merged before it: ${merged[*]})}, resolve them and run warmd merge --continue"; echo "$out" | grep CONFLICT | head -8 | cut -c1-160
       else
         # WARMD_MERGE_ATOMIC=1 (the batch merge of the hooks): a conflict rolls back all, nobody is there to resolve it
@@ -1239,7 +1305,14 @@ team_merge() {
   if [ $nogate = 0 ] && [ "$(type -t class_cache_drift)" = function ] && [ -n "$(class_cache_drift)" ]; then
     echo "(class_name new to the class cache: imported before the gate)"; refresh_classes force
   fi
+  # A test list for this merge (--gate-tests, gate_tests= in warmd.conf, the tests named in each merged task's Done when)
+  # replaces gate= and check: exactly these tests run, in parallel through the heavy queue, test_alone ones alone.
+  local glist=""; [ $nogate = 1 ] || { gate_list_r "$gt" "${merged[@]}"; glist="$REPLY"; }
   if [ $nogate = 1 ]; then :
+  elif [ -n "$glist" ]; then
+    echo "(gate tests: $glist)"
+    if ! m="$(gate_tests $glist)"; then mfail "$(red_lines "$m" tail)"; return; fi
+    printf '%s\n' "$m" | grep -E '^(WARN|OK gate tests)' | head -6
   elif [ -n "$CFG_gate" ]; then
     if ! m="$(gate_script)"; then
       # warmd cannot tell which changed file a gate= script reaches: a red gate runs once more, alone (gate_retry=0: never).
