@@ -110,7 +110,9 @@ EOF
 
 case "${1:-status}" in
   -h|--help|help) usage; exit 0;;
-  -v|--version|version) echo "warmd $WARMD_VERSION"; exit 0;;
+  # An install that is a git checkout names its commit too: warmd update moves it without changing the version number
+  -v|--version|version) _c=""; [ -e "$WARMD_HOME/.git" ] && _c="$(git -C "$WARMD_HOME" rev-parse --short HEAD 2>/dev/null)"
+    echo "warmd $WARMD_VERSION${_c:+ ($_c)}"; exit 0;;
 esac
 
 CMD="${1:-status}"; [ $# -gt 0 ] && shift

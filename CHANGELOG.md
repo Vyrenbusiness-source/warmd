@@ -5,6 +5,8 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split: a task whose branch is merged into base or gone owns no files any more, also without its finished line; a task with no commit yet still owns them (warmd-batch-from records its start). The GAP line names the owner ("already owned in this batch" although the owners were merged long ago)
+- --version names the commit of a git install: warmd 0.6.4 (14cd872) (warmd update moved the install, the line stayed the same)
 - test: test= is a template with {test} and {godot} (ONLY={test}.gd {godot} ... -s tests/_run_only.gd), one cached and queued engine start per named test; test_fail= and test_ok= judge its output after exit 0; test_alone= tests take every heavy slot and their red is not cached (ATTRITION workers bypassed warmd, "no runner matches"; a 0.5 ms UI test read 0.78 ms beside other engines)
 - merge: the gate takes a test list (--gate-tests, gate_tests=, the Done when tests of each merged task), runs it in parallel through the heavy queue and a red test_alone test once more alone ("red only under load"); a merge that changed a sound, image or model imports first (the lead needed --no-gate plus a hand-written gate script; the gate played stale .ogg files)
 - handoff: tool calls alone no longer force a handoff while the context is small (handoff_calls, handoff_pct); the note carries the changed files, the files read, the last red run with its error lines and --cmd/--read; the agent's handoff after the automatic one is the same round (22 agent runs for 9 tasks, the fourth handoff was refused after two real ones)
