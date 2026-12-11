@@ -203,7 +203,8 @@ wt_old_gap() { # name: prints a GAP line and returns 1 when the old branch/workt
   [ -n "$wt" ] && [ -d "$wt" ] && dirty="$(git -C "$wt" status --porcelain -uno | grep -vE '\.sln[x]?$|Assets/Editor/Warmd/|\.(uid|import)$')"
   # A split stopped after git worktree add and before the task file: no agent ever worked there, the only "changes" are
   # files its checkout had not written yet. They are checked out again and the same split goes on.
-  if [ "${ahead:-0}" = 0 ] && [ -n "$dirty" ] && [ ! -f "$(ledger_taskdir)/$name.md" ] && ! printf '%s\n' "$dirty" | grep -qv '^ D '; then
+  # split writes the task file before a deferred worktree add (.adding marks it until the add is done): the same case
+  if [ "${ahead:-0}" = 0 ] && [ -n "$dirty" ] && { [ ! -f "$(ledger_taskdir)/$name.md" ] || [ -f "$(ledger_taskdir)/$name.adding" ]; } && ! printf '%s\n' "$dirty" | grep -qv '^ D '; then
     git -C "$wt" checkout -q -- . 2>/dev/null && echo "(worktree $name: an earlier split stopped before its task file, its checkout is completed)" >&2 && return 0
   fi
   if [ "${ahead:-0}" -gt 0 ] || [ -n "$dirty" ]; then
@@ -297,18 +298,18 @@ wt_registered() { # path -> 0 when git knows it as a worktree
 # said "fatal: 'warmd/<name>' is already used by worktree at <path>", split stopped and every later task was lost.
 # After a failed add the state decides: <branch> checked out at <path> is a worktree, the task goes on.
 # The reason of a real failure (its last fatal: line) goes into .warmd/split.why for the FAIL line of the task.
-wt_add() { # path branch
+wt_add() { # path branch [start commit, default HEAD]
   local p="$1" b="$2" out rc
   mkdir -p "${p%/*}"
   if git -C "$GIT_ROOT" rev-parse -q --verify "refs/heads/$b" >/dev/null; then out="$(git -C "$GIT_ROOT" worktree add -q "$p" "$b" 2>&1)"; rc=$?
-  else out="$(git -C "$GIT_ROOT" worktree add -q -b "$b" "$p" HEAD 2>&1)"; rc=$?; fi
+  else out="$(git -C "$GIT_ROOT" worktree add -q -b "$b" "$p" "${3:-HEAD}" 2>&1)"; rc=$?; fi
   [ $rc = 0 ] && return 0
   local l why=""   # the last fatal/error line says why, warnings before it do not
   while IFS= read -r l; do case "$l" in fatal:*|error:*) why="$l";; esac; [ -n "$why" ] || why="$l"; done <<< "$out"
   if wt_of_branch "$b" && { [ "$REPLY" = "$p" ] || [ "$REPLY" -ef "$p" ]; }; then
     echo "(worktree ${p##*/}: git worktree add ended with exit $rc${why:+ ($why)}, but the worktree is there)" >&2; return 0
   fi
-  mkdir -p "$STATE" 2>/dev/null; printf '%s\n' "${why:-git worktree add ended with exit $rc}" > "$STATE/split.why" 2>/dev/null
+  mkdir -p "$STATE" 2>/dev/null; printf '%s\n' "${why:-git worktree add ended with exit $rc}" > "${WT_WHY:-$STATE/split.why}" 2>/dev/null
   return 1
 }
 # A new worktree is useless until its slow caches exist: the adapter copies or links them (Library, .godot, node_modules).
@@ -337,6 +338,12 @@ wt_create() { # name
   if [ -d "$wt" ]; then wt_fresh "$wt" "$name"; wt_seed "$src" "$wt${rel:+/$rel}"; echo "$wt"; return 0; fi
   if wt="$(wt_reuse "$name")"; then wt_seed "$src" "$wt${rel:+/$rel}"; echo "$wt"; return 0; fi
   wt="$(worktree_dir)/$name"
+  # A new worktree is the slow case (a checkout of gigabytes of assets): split adds it after every task file is written,
+  # several at once (split_defer). The folder is made now, empty: git worktree add takes an empty folder.
+  if [ -n "${WT_DEFER:-}" ] && [ ! -e "$wt" ] && mkdir -p "$wt"; then
+    printf '%s\t%s\t%s\t%s\n' "$name" "$wt" "$branch" "$(git -C "$GIT_ROOT" rev-parse HEAD)" >> "$WT_DEFER"
+    echo "$wt"; return 0
+  fi
   wt_add "$wt" "$branch" || return 1
   wt_seed "$src" "$wt${rel:+/$rel}"
   echo "$wt"
@@ -581,7 +588,8 @@ write_task() { # name tier goal done files wt
     echo "Done when: $check"
     echo "Files you own: ${files:-none, read only}"
     case "${files:-none}" in none) echo "End: nothing to commit, run warmd finish --task $name where you are";; esac
-    local bs; bs="$(git -C "$wt" merge-base HEAD "$(base_branch)" 2>/dev/null)" && echo "Base: $(base_branch) at ${bs:0:9} $(git -C "$wt" log -1 --format=%s "$bs" 2>/dev/null | cut -c1-60)"
+    local bs gw="$wt"; [ -e "$wt/.git" ] || gw="$GIT_ROOT"   # a deferred worktree is added after its task file
+    bs="$(git -C "$gw" merge-base HEAD "$(base_branch)" 2>/dev/null)" && echo "Base: $(base_branch) at ${bs:0:9} $(git -C "$gw" log -1 --format=%s "$bs" 2>/dev/null | cut -c1-60)"
     echo "Budget: under $(tier_budget "$tier")k tokens."
     echo "Shared brief: $(native_path "$(shared_file)")"
     echo "Docs: a new command's entry (### warmd <name>) goes to docs/pending/$name.md, that file is yours; warmd ship moves it into docs/COMMANDS.md."
@@ -748,9 +756,14 @@ agent_dead() { # worktree name -> reason
 # can act (ESCALATE, SHIP): the batch is not over then, and a closing line says so, because exit 0 means "batch over"
 # and a watch piped through tail loses its exit code. 1 when nothing was queued.
 watch_drain() {
-  local out; out="$(auto_drain "$1")" || return 1
+  local out nudge="" l keep=""; out="$(auto_drain "$1")" || return 1
+  # A FREE or PROPOSED line the stop job of an agent queued is said fresh: places and backlog may have moved since
+  while IFS= read -r l; do case "$l" in "FREE "*|"PROPOSED "*) nudge=1;; *) keep="$keep$l"$'\n';; esac; done <<< "$out"
+  out="${keep%$'\n'}"
+  if [ -n "$nudge" ]; then local said; said="$(backlog_nudge --said)" && out="${out:+$out$'\n'}$said"; fi
+  [ -n "$out" ] || return 1
   printf '%s\n' "$out"
-  case $'\n'"$out" in *$'\n'"AGENT "*) return 3;; esac
+  case $'\n'"$out" in *$'\n'"AGENT "*|*$'\n'"FREE "*|*$'\n'"PROPOSED "*) return 3;; esac
   [ -f "$2" ] && echo "OPEN batch still runs, the line above needs you; start warmd watch again"
   return 4
 }
@@ -780,10 +793,10 @@ team_watch() {
   limit="${1:-5}"
   batch="$common/warmd-batch"
   watch_drain "$common" "$batch"; case $? in 3) return 3;; 4) return 4;; esac
-  [ -f "$batch" ] || { echo "OK no batch running"; return 0; }
+  [ -f "$batch" ] || { backlog_nudge --said; echo "OK no batch running"; return 0; }
   while :; do
     watch_drain "$common" "$batch"; case $? in 3) return 3;; 4) return 4;; esac   # an automatic escalation waits for the session to start the next agent
-    [ -f "$batch" ] || { echo "OK batch ended"; return 0; }
+    [ -f "$batch" ] || { backlog_nudge --said; echo "OK batch ended"; return 0; }
     stalled=0; live=0; paused=""; over_h=0
     while IFS= read -r wt; do
       [ -d "$wt" ] || continue
@@ -817,6 +830,8 @@ team_watch() {
         stalled=1
       fi
     done < "$batch"
+    # A place came free (an agent ended, a task was merged or dropped) and the backlog has work for it: wake the lead
+    backlog_nudge --new && stalled=1
     [ $stalled = 1 ] && return 3
     [ $over_h = 1 ] && { echo "OPEN batch still runs, the line above needs you; start warmd watch again"; return 4; }
     [ $live = 1 ] && touch "$batch-alive"   # agents work: batch_guard keeps a marker older than 240 minutes
@@ -881,10 +896,16 @@ batch_prune() { # common
 # task_fields <line>: name | goal | done check | files. The goal may contain "|" itself (|x| <= y, a | b):
 # name is the first field, files the last, the done check the one before it, the goal all in between.
 # An optional fifth field tier=cheap|mid|top fixes the task's tier (a project sets reviews high on purpose); floor= still holds.
+# after=<task>[,<task>] (the task waits until those are done, lib/backlog.sh) and from=<task> (the task an open point came
+# from) may follow in any order; they never end up in the files.
 task_fields() {
-  local l="$1" rest pipes re='^(.*)\|[[:space:]]*tier=(cheap|mid|top)[[:space:]]*$'
-  ftier=""
-  if [[ $l =~ $re ]]; then l="${BASH_REMATCH[1]}"; ftier="${BASH_REMATCH[2]}"; fi
+  local l="$1" rest pipes re='^(.*)\|[[:space:]]*tier=(cheap|mid|top)[[:space:]]*$' ra='^(.*)\|[[:space:]]*(after|from)=([A-Za-z0-9_.,/-]+)[[:space:]]*$'
+  ftier=""; fafter=""; ffrom=""
+  while :; do
+    if [[ $l =~ $re ]]; then l="${BASH_REMATCH[1]}"; ftier="${BASH_REMATCH[2]}"
+    elif [[ $l =~ $ra ]]; then l="${BASH_REMATCH[1]}"; if [ "${BASH_REMATCH[2]}" = after ]; then fafter="${BASH_REMATCH[3]}"; else ffrom="${BASH_REMATCH[3]}"; fi
+    else break; fi
+  done
   pipes="${l//[^|]/}"
   if [ ${#pipes} -lt 3 ]; then IFS='|' read -r name goal check files <<< "$l"; return; fi
   name="${l%%|*}"; rest="${l#*|}"
@@ -954,10 +975,51 @@ split_failed() {
   SPLIT_SUM="${SPLIT_SUM}FAIL $1: $2"$'\n'; SPLIT_FAILED="$SPLIT_FAILED $1"
   own="${own%"- $1: ${files:-none}"$'\n'}"; running=$((running-1))
 }
+# split_deferred <list> <batchfile> <rel>: the new worktrees of this split, split_parallel at once, each with its engine
+# cache. Every task file and AGENT line is written before: a split of six Unity tasks (a checkout of about 1 GB each)
+# ran past the 120 s of a foreground call and the last task file came only at its end. One READY line per worktree as it
+# is done. A worktree that fails: its task is taken back (FAIL line, out of the batch, its task file gone).
+split_deferred() {
+  local list="$1" batch="$2" rel="$3" max n=0 i p name wt br start rc why bp keep l
+  local -a dn=() dw=() db=() ds=() pids=()
+  while IFS=$'\t' read -r name wt br start; do [ -n "$name" ] && { dn+=("$name"); dw+=("$wt"); db+=("$br"); ds+=("$start"); }; done < "$list"
+  max="${CFG_split_parallel:-4}"; [ "$max" -ge 1 ] 2>/dev/null || max=1
+  if [ ${#dn[@]} = 1 ]; then phase "WAIT split ${dn[0]}: its worktree (git worktree add, or a free one reused)"
+  else phase "WAIT split: ${#dn[@]} new worktrees, $max at once (git worktree add, engine cache): ${dn[*]}"; fi
+  for i in "${!dn[@]}"; do
+    ( PHASE_FILE=""; t0="$(date +%s)"; WT_WHY="$STATE/split.why.${dn[$i]}"; rm -f "$WT_WHY" "$STATE/split.rc.${dn[$i]}"
+      # Parallel adds of one repository may meet on a git lock: one more try alone after a second
+      if wt_add "${dw[$i]}" "${db[$i]}" "${ds[$i]}" || { nap 1; wt_of_branch "${db[$i]}" || wt_add "${dw[$i]}" "${db[$i]}" "${ds[$i]}"; }; then
+        wt_seed "$PROJECT" "${dw[$i]}${rel:+/$rel}"; prewarm "${dw[$i]}"
+        rm -f "$STATE/tasks/${dn[$i]}.adding"; echo 0 > "$STATE/split.rc.${dn[$i]}"
+        echo "READY ${dn[$i]}: $(native_path "${dw[$i]}") ($(( $(date +%s) - t0 ))s)"
+      else echo 1 > "$STATE/split.rc.${dn[$i]}"; fi ) &
+    pids+=($!)
+    # Only these jobs: the phase ticker of split is a child too and never ends on its own, a bare wait hung on it
+    while :; do n=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; [ $n -lt "$max" ] && break; nap 1; done
+  done
+  wait "${pids[@]}" 2>/dev/null
+  for i in "${!dn[@]}"; do
+    name="${dn[$i]}"; rc=1; { read -r rc < "$STATE/split.rc.$name"; } 2>/dev/null; rm -f "$STATE/split.rc.$name"
+    [ "$rc" = 0 ] && continue
+    why="$(cat "$STATE/split.why.$name" 2>/dev/null)"; rm -f "$STATE/split.why.$name"
+    echo "FAIL $name: worktree not created: ${why:-git worktree add failed}. Do not start its AGENT line"
+    keep=""; while IFS= read -r l; do case "$l" in "OK $name: "*) keep="${keep}FAIL $name: worktree not created: ${why:-git worktree add failed}"$'\n';; *) [ -n "$l" ] && keep="$keep$l"$'\n';; esac; done <<< "$SPLIT_SUM"
+    SPLIT_SUM="$keep"; SPLIT_FAILED="$SPLIT_FAILED $name"
+    own="$(printf '%s' "$own" | grep -v "^- $name: ")"; [ -n "$own" ] && own="$own"$'\n'
+    bp="$(cd "${dw[$i]}" 2>/dev/null && pwd)" || bp="${dw[$i]}"
+    [ -f "$batch" ] && { grep -vxF -e "$bp" -e "${dw[$i]}" "$batch" > "$batch.t"; mv -f "$batch.t" "$batch"; }
+    [ -f "${batch%/warmd-batch}/warmd-batch-from" ] && { grep -v "^$name	" "${batch%/warmd-batch}/warmd-batch-from" > "$batch.t"; mv -f "$batch.t" "${batch%/warmd-batch}/warmd-batch-from"; }
+    rm -f "$STATE/tasks/$name.md" "$STATE/tasks/$name.tier" "$STATE/tasks/$name.role" "$STATE/tasks/$name.model" "$STATE/tasks/$name.start" "$STATE/tasks/$name.adding"
+    rmdir "${dw[$i]}" 2>/dev/null
+  done
+  return 0
+}
+
 team_split() {
   need_git
   SPLIT_SUM=""; SPLIT_FAILED=""
-  local file="${1:-}" name goal check files ftier="" tier wt sc seen="" s o f n=0 bad=0 batch append=0 running=0 cap own="" waited=0 rel
+  local file="${1:-}" name goal check files ftier="" fafter="" ffrom="" tier wt sc seen="" s o f n=0 bad=0 batch append=0 running=0 cap own="" waited=0 rel
   rel="$(rel_project)"
   [ -f "$file" ] || { echo "warmd split <file>, lines: name | goal | done check | files"; return 2; }
   ledger_cost_gate || return 2
@@ -988,6 +1050,8 @@ team_split() {
     n=$((n+1))
   done 3< <(tr -d '\r' < "$file")
   [ $bad = 0 ] || { echo "FAIL fix the gaps, nothing was created"; return 1; }
+  # New worktrees are added after the loop, split_parallel at once (default 4, 1 = one by one in the loop as before)
+  local WT_DEFER=""; [ "${CFG_split_parallel:-4}" -gt 1 ] 2>/dev/null && { mkdir -p "$STATE"; WT_DEFER="$STATE/split.defer"; : > "$WT_DEFER"; }
   phase "WAIT split: a merge of this project"
   merge_wait
   [ $append = 1 ] || batch_fresh "${batch%/warmd-batch}"
@@ -995,6 +1059,10 @@ team_split() {
     task_fields "$line"
     name="$(trim "$name")"; goal="$(trim "$goal")"; check="$(trim "$check")"; files="$(files_norm "$files")"
     case "$name" in \#*|"") continue;; esac
+    # after=<task>: the task starts once those are finished and merged (lib/backlog.sh), the backlog keeps it till then
+    if [ -n "$fafter" ] && [ "$(type -t bl_deps_done)" = function ] && ! bl_deps_done "$fafter"; then
+      echo "WAIT $name: after $REPLY, not done yet (finished and merged into $(base_branch)). Keep it waiting: warmd backlog add \"$(trim "$line")\""; waited=$((waited+1)); continue
+    fi
     if [ $append = 1 ] && batch_has "$batch" "$name"; then :
     elif [ "$running" -ge "$cap" ]; then
       echo "WAIT $name: $running of $cap agents run (agents= in warmd.conf):${TEAM_RUN_NAMES:- (none named)}. Split it again when one is done; a task done without its merge: warmd finish --task <name>"; waited=$((waited+1)); continue
@@ -1036,8 +1104,9 @@ team_split() {
     phase "WAIT split $name: task file"
     write_task "$name" "$tier" "$goal" "$check" "$files" "$wt"
     # The commit this task starts on: until its branch moves past it the task owns its files, also when base moved on
+    local gw="$wt"; [ -e "$wt/.git" ] || { gw="$GIT_ROOT"; : > "$STATE/tasks/$name.adding"; }   # deferred: its start is the base checkout's HEAD
     [ -z "$files" ] || [ "$files" = none ] || printf '%s	%s
-' "$name" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" >> "${batch%/warmd-batch}/warmd-batch-from"
+' "$name" "$(git -C "$gw" rev-parse HEAD 2>/dev/null)" >> "${batch%/warmd-batch}/warmd-batch-from"
     [ -z "$sc" ] || scene_hold "${batch%/warmd-batch}" "$name" "$sc"
     if [ -n "$files" ] && [ "$files" != none ]; then
       grep -qxF "$(cd "$wt" && pwd)" "$batch" || ( cd "$wt" && pwd ) >> "$batch"
@@ -1046,17 +1115,20 @@ team_split() {
       batch_done_forget "${batch%/warmd-batch}" "$wt"
       rm -f "${batch%/warmd-batch}/warmd-auto/done/$name"
       [ -f "${batch%/warmd-batch}/warmd-batch-dropped" ] && { grep -v "^$name	" "${batch%/warmd-batch}/warmd-batch-dropped" > "$batch-dropped.t"; mv -f "$batch-dropped.t" "${batch%/warmd-batch}/warmd-batch-dropped"; }   # split again: wanted again
-      prewarm "$wt"
+      [ -e "$wt/.git" ] && prewarm "$wt"   # a deferred one after its add
     fi
     printf '%s\n' "$tier" > "$STATE/tasks/$name.tier"
     # The path in every line: split reuses folders named after older tasks (ton-abgleich lived in einsatz-auftraege)
     SPLIT_SUM="${SPLIT_SUM}OK $name: $(native_path "$wt")$([ "$wt" = "$GIT_ROOT" ] && echo " (read only, the shared checkout)")"$'\n'
   done 3< <(tr -d '\r' < "$file")
+  [ -s "${WT_DEFER:-/nonexistent}" ] && split_deferred "$WT_DEFER" "$batch" "$rel"
+  [ -n "$WT_DEFER" ] && rm -f "$WT_DEFER"
   if [ $append = 1 ]; then shared_add "$own"; else shared_start "$own"; fi
   rm -f "$STATE/split.why"
   printf '%s' "$SPLIT_SUM"
   local -a fl=($SPLIT_FAILED); local failed=${#fl[@]}
   echo "OK $((n-waited-failed)) tasks split$([ $waited = 0 ] || echo ", $waited waiting")$([ "$failed" = 0 ] || echo ", $failed failed:$SPLIT_FAILED"). Start now, in the background: warmd watch"
+  [ "$(type -t backlog_nudge)" = function ] && backlog_nudge --said   # places still free and startable backlog: say it now
   [ "$failed" = 0 ]
 }
 
@@ -1134,14 +1206,42 @@ team_finish() {
   local over=""; task_over "${br#warmd/}" "$(ledger_taskdir)" && over=", OVER time budget: $REPLY"
   type brake_batch_line >/dev/null 2>&1 && brake_batch_line "${br#warmd/}"
   echo "DONE $br $sha, $ahead ahead, $dirty uncommitted, $up${last:+, last run: $last}$over"
+  case " $* " in *" --outcome failed "*|*" --outcome escalated "*) ;; *) finish_open "${br#warmd/}" "$GIT_ROOT" "$@";; esac
+  return 0
+}
+
+# Open points of a finished task go to the backlog proposals (lib/backlog.sh), then the FREE line when places are free:
+# --open "<point>" (repeatable), --open-file <report> (its Open section), --open-last <handoff note> (the Open section of
+# the agent's last message, the stop hook passes it), and the Open section of a .md report the task's Goal or Done when names.
+finish_open() { # task worktree finish-args...
+  local task="$1" wt="$2" p tf="" mode; shift 2
+  [ "$(type -t backlog_propose)" = function ] || return 0
+  # No fork while there is nothing to say: the stop job of every agent passes here (the hook suite waits 20 s for it)
+  BL_PTS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --open) [ -n "${2:-}" ] && BL_PTS+=("$2"); shift;;
+      --open-file|--open-last) mode=""; [ "$1" = --open-last ] && mode=last; [ -f "${2:-}" ] && bl_open_into "$2" "$mode"; shift;;
+    esac
+    shift
+  done
+  # The task file from the handoff index (builtin read), git only without one
+  p="${common:-}"; [ -n "$p" ] || p="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"   # team_finish knows it
+  p="$p/warmd-handoff/$task.task"
+  { IFS= read -r tf < "$p"; } 2>/dev/null; tf="${tf%$'\r'}"
+  [ -f "$tf" ] || tf="$(ledger_taskdir)/$task.md"
+  backlog_report_points "$tf" "$wt"
+  [ ${#BL_PTS[@]} = 0 ] || backlog_propose "$task" "${BL_PTS[@]}"
+  backlog_nudge || true
 }
 
 
 # A task with files: none (measure, read) has no worktree: its agent works in the base checkout and has nothing to commit.
 # finish there records it and marks it done: --task <name>, or the one read-only task still open. 1: no such task.
 finish_readonly() {
-  local name="" td f n=0 open="" fb last
+  local name="" td f n=0 open="" fb last args=("$@")
   while [ $# -gt 0 ]; do [ "$1" = --task ] && { name="${2:-}"; shift; }; shift; done
+  set -- "${args[@]}"   # ledger_finish and the open points read the options too
   td="$(ledger_taskdir)"; fb="$(git -C "$GIT_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/warmd-auto/done"
   if [ -z "$name" ]; then
     for f in "$td"/*.md; do
@@ -1155,9 +1255,11 @@ finish_readonly() {
   if ! { [ -f "$td/$name.md" ] && grep -q '^Files you own: none' "$td/$name.md"; }; then finish_from_base "$name"; return $?; fi
   FINISH_TASK="$name" ledger_finish "$@" || return 2
   mkdir -p "$fb" && : > "$fb/$name"
-  last="$(sed -n '2p' "$RUN/result.txt" 2>/dev/null | tr -d '' | cut -c1-70)"
+  last="$(sed -n '2p' "$RUN/result.txt" 2>/dev/null | tr -d '
+' | cut -c1-70)"
   type brake_batch_line >/dev/null 2>&1 && brake_batch_line "$name"
   echo "DONE $name read only, nothing to commit${last:+, last run: $last}"
+  finish_open "$name" "$GIT_ROOT" "$@"
   return 0
 }
 
@@ -1543,6 +1645,7 @@ team_merge() {
   fi
   echo "OK $(secs)s merged $br as $(git -C "$GIT_ROOT" rev-parse --short HEAD)$([ $nogate = 1 ] && echo ", no gate (--no-gate)"), not pushed"
   rm -f "$MERGELOCK" "$MERGELOCK.win"; unset WARMD_IN_MERGE WARMD_DIFF_BASE
+  backlog_nudge --said   # a merge frees files and ends dependencies: work that waited for it can start now
   merge_package
   disk_after_merge
   return 0

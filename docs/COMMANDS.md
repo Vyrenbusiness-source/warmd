@@ -8,7 +8,7 @@ Examples show real output from a small throwaway Node project with one failing t
 
 ### warmd status
 Shows what was detected and what is warm. Use it first in a new project. When the installed copy is behind its origin it adds one line `UPDATE installed <sha> behind origin <sha> by <n> commits, run: warmd update`; `warmd doctor` shows the same line. A background `git fetch` of the warmd clone refreshes this at most every 6 hours, `WARMD_UPDATE_CHECK=0` turns it off.
-It also shows free RAM, in a Unity project every running Unity editor with its project path (warmd daemon, batchmode or window), and while a batch runs one line per branch with its last commit and how old it is.
+It also shows free RAM, in a Unity project every running Unity editor with its project path (warmd daemon, batchmode or window), and while a batch runs one line per branch with its last commit and how old it is. In a git project one line counts the agent places and the backlog (`agent places: 4 of 6 used, 2 free; backlog: 1 startable of 3`), followed by the `FREE` line when a free place has startable work (`warmd backlog`).
 ```text
 warmd status
 warmd 0.4.11: unity project at <project>
@@ -151,7 +151,7 @@ cost_limit_day=none floor=top
 
 ### warmd split
 A task whose goal names MCP tools (`roblox studio` or `mcp`, case-insensitive; change the pattern with `mcp_words` in `warmd.conf`) gets `subagent_type=warmd-worker-mcp` instead of `warmd-worker`/`warmd-scout`. That agent has no `tools` line, so the MCP tools of the session (Roblox Studio, any `mcp__*`) reach it; `warmd-worker` lists only Bash, Read, Edit, Write and would fail such a task silently. `warmd init` installs it, `warmd escalate`, `warmd handoff` and `warmd route` keep it. `init --slim` leaves it unrestricted.
-Turns a task list into worktrees, model tiers and one-line prompts. Syntax: `warmd split <tasks.txt>`, one task per line: `name | goal | done check | files`.
+Turns a task list into worktrees, model tiers and one-line prompts. Syntax: `warmd split <tasks.txt>`, one task per line: `name | goal | done check | files`. A line with `after=<task>` whose task is not done yet gets a `WAIT` line naming `warmd backlog add`. When places stay free and the backlog holds startable work, split ends with the `FREE` line (`warmd backlog`).
 ```text
 warmd split tasks.txt
 AGENT fix-total: subagent_type=warmd-worker model=sonnet prompt="Read <project>/.warmd/tasks/fix-total.md and do it."
@@ -166,9 +166,25 @@ Studio rules:
 - Every task file names a reviewer model that is not the author's model (`role_reviewer`, default the top tier).
 - When the `warmd-worker` agent file is missing, split prints a `FALLBACK` line: a `general-purpose` agent with the worker rules inline. The agent files count in the folder the Claude Code session started in (`CLAUDE_PROJECT_DIR`, else the folder of the session's transcript) and in `~/.claude/agents`: a session started in a parent folder of the project gets the `FALLBACK` line, and `warmd init` warns about it.
 - Every agent records its slowdowns with `warmd note "BRAKE: ..."`.
+- Every task file and `AGENT` line is written first; the new worktrees (a fresh `git worktree add`, the slow part with gigabytes of assets) are added after that, `split_parallel` at once (default 4), each with its engine cache, and every one prints `READY <task>: <worktree> (Ns)` when it is done. Start the agents after split ends. A worktree git cannot add takes its task back: `FAIL <task>: worktree not created: ... Do not start its AGENT line`, no task file, not in the batch, split ends with exit 1.
 - A step that takes over 10 s (`WARMD_SPLIT_SAY` seconds) prints one line on what split waits for: `WAIT split <task>: its worktree (git worktree add, or a free one reused) (12s)`, also for the engine cache copy, the Godot import and a running merge.
 - A split while a merge of the same project runs waits for it (at most `merge_wait` seconds, default 900), so the worktrees start on the merged state; every task file names that commit in a `Base: <branch> at <sha> <subject>` line.
 - Godot: a new or reused worktree gets the base checkout's git-ignored `.import` files it lacks, and an import when its class cache misses a `class_name` (once more when the engine crashes, `project.godot` left as committed). A reused worktree's `.godot/imported` is brought up to its files: an import whose `source_md5` no longer matches the file (audio or textures merged since its older task) is copied from the base when the base imported the same file with the same `.import` settings, otherwise the worktree is imported. One `(worktree <name>: ...)` line says what was done, e.g. `took 3 newer imports from the base`.
+
+### warmd backlog
+Follow-up tasks of a project that wait for a free agent place. Syntax: `warmd backlog [list | add <line> | add -f <file> | drop <name>... | accept <name>...|all [--files a,b] [--check <text>] | start [name...]]`. A line is a `warmd split` task line, `name | goal | done check | files | tier=...`, with an optional `after=<task>[,<task>]` field: the entry starts only once those tasks are done (finished with `warmd finish` and merged into the base). The entries live in the base checkout's `.warmd/backlog.txt`, open points of finished agents in `.warmd/backlog-proposed.txt`; every worktree of the project reads the same files.
+An entry is startable when its dependencies are done and none of its files is a file (or inside a folder) a running task of the batch owns or an earlier startable entry takes. `warmd backlog start` splits the startable entries (or the named ones) into the free places through `warmd split`, at most as many as `agents=` (or the machine) leaves free; a split entry leaves the backlog, one split refused stays. `accept` moves proposals into the backlog, with other files or another done check when given.
+```text
+warmd backlog add "cache-limit | cap the cache at 200 MB | test_cache green | src/cache.ts | after=cache-core"
+OK backlog: 1 added, 0 of 3 startable, 2 of 6 agent places free
+warmd backlog list
+READY menu-sound: menu clicks use the new bus [src/ui/menu.ts]
+WAIT cache-limit: after cache-core, not done yet
+PROPOSED cache-core-o1: the cache key ignores the locale (open point of cache-core) [src/cache.ts]
+places: 4 of 6 used, 2 free; backlog: 1 startable of 2, 1 proposed
+FREE 2 of 6 agent places, 1 backlog task can start now: menu-sound. Lead: run warmd backlog start now and start its AGENT lines, before any merge, build, bake or CI wait
+```
+Free places with startable work are said without being asked, as one `FREE <n> of <cap> agent places, ... can start now: <names>` line (and a `PROPOSED` line for waiting open points): by `split`, `finish`, `merge`, `status` and `backlog`, by `warmd watch` (it ends with exit 3 for it, once per change), by the stop hook of an agent (into the queue `warmd watch` drains), by the session start hook, and by a `PostToolUse` hook on the lead's own Agent calls: a foreground agent that returned frees its place in the lead's context at once. `warmd init` installs that hook. A long lead step (a bake, a compile, a CI wait) is no reason to leave a place empty: start the backlog first, then integrate.
 
 ### warmd quick
 A small fix straight on the base branch of the shared checkout, without a worktree and an agent. Syntax: `warmd quick "<message>" [-- <test command>]`. Edit the files in the shared checkout, then run it there: it waits for a running merge and holds the merge lock while it works (a split waits for it), runs the test command after `--`, else `gate=` from `warmd.conf`, else `warmd check`, and commits the change with the message when that is green. On red the change leaves the checkout (tracked files back to `HEAD`, new files removed), so the base stays green for the merges after it; the change is kept in `.warmd/quick/<time>/change.patch` (new files in `new/`) and the FAIL line names it. At most `quick_lines` changed lines (default 30, `warmd.conf`): a bigger change is refused untouched, it is a task for `warmd split`. Refused in a worktree and on any branch but the base. Not pushed.
@@ -202,6 +218,12 @@ DONE warmd/fix-total 3e64022, 2 ahead, 0 uncommitted, pushed to origin/warmd/fix
 ```
 A task past its time budget (`time_budget_cheap`, `time_budget_mid`, `time_budget_top`) gets `, OVER time budget: ...` in this line.
 A read-only task (`files: none`, measuring or reading) has no worktree: `warmd finish --task <name>` in the base checkout records it and prints `DONE <name> read only, nothing to commit`; without `--task` it takes the one read-only task still open.
+Open points do not get lost with the agent: `--open "<point>"` (repeatable), `--open-file <report.md>` (its `Open` section), the `Open` section of a `.md` report the task's goal or done check names, and the `Open:` section of the agent's last message (the stop hook passes it) become backlog proposals named `<task>-o1`, `<task>-o2`, owning the task's files. The same point is saved once. `finish` then prints the `FREE` line when places are free (`warmd backlog`).
+```text
+warmd finish --open "the cache key ignores the locale"
+DONE warmd/cache-core 7a1c2e9, 3 ahead, 0 uncommitted, pushed to origin/warmd/cache-core
+OPEN 1 point of cache-core saved as backlog proposals: cache-core-o1. Lead: warmd backlog accept all (or <name>), then warmd backlog start
+```
 For a task with a worktree, `warmd finish --task <name>` in the base checkout marks it finished (its agent is gone, or its branch is merged) so its place frees for the next split: nothing is committed or pushed, uncommitted work in the worktree is named. `split` also stops counting a task whose branch is merged; its `WAIT` line names the tasks that hold the places.
 
 ### warmd report
@@ -232,7 +254,7 @@ fix-total                  warmd/fix-total            0m      0      0
 ```
 
 ### warmd watch
-Runs in the background and ends when an agent stalls or the batch is over. Syntax: `warmd watch [--once] [minutes]`, default 5. An agent counts as active while a file or commit changes, a warmd run holds its worktree or a process runs inside it. The first minutes of a task, and of a fresh agent after a handoff, are reading: no `WAKE` before `watch_grace_cheap`, `watch_grace_mid` or `watch_grace_top` minutes of its tier (default 5, 10, 15). On a stall it prints one `WAKE <task>: idle N min in <path>. Send to the <task> agent: "..."` line per idle agent and exits 3; the session sends that message and starts the watch again. Queued AGENT lines end it the same way. An `ESCALATE` or `SHIP` line only a human can act on ends it with exit 4 and a closing `OPEN batch still runs` line; exit 0 only means no batch runs. `warmd watch --pause <name>` skips a task you stopped by hand until its worktree moves again. A task over its time budget is escalated: an `OVER <task>: ...` line and the `AGENT` line for the next tier.
+Runs in the background and ends when an agent stalls or the batch is over. Syntax: `warmd watch [--once] [minutes]`, default 5. An agent counts as active while a file or commit changes, a warmd run holds its worktree or a process runs inside it. The first minutes of a task, and of a fresh agent after a handoff, are reading: no `WAKE` before `watch_grace_cheap`, `watch_grace_mid` or `watch_grace_top` minutes of its tier (default 5, 10, 15). On a stall it prints one `WAKE <task>: idle N min in <path>. Send to the <task> agent: "..."` line per idle agent and exits 3; the session sends that message and starts the watch again. Queued AGENT lines end it the same way. An `ESCALATE` or `SHIP` line only a human can act on ends it with exit 4 and a closing `OPEN batch still runs` line; exit 0 only means no batch runs. `warmd watch --pause <name>` skips a task you stopped by hand until its worktree moves again. A task over its time budget is escalated: an `OVER <task>: ...` line and the `AGENT` line for the next tier. A place that came free (an agent ended, a task was merged or dropped) while the backlog holds startable work ends it with exit 3 and the `FREE` line, once per change (`warmd backlog`).
 ```text
 warmd watch --once
 OK no batch running
@@ -425,6 +447,7 @@ Everything is optional. Put a `warmd.conf` in the project root, one `key=value` 
 | `handoff_pct`, `handoff_calls` | The hook hands an agent off past this percent of its token budget, or past this many tool calls once the context is half that share full (0: no call limit) | 70, 60 |
 | `push` | `off`: worker branches stay local, `finish`, `handoff` and the stop hook push nothing | push the worker branch |
 | `gate_quiet_wait` | Seconds that rerun waits for other heavy warmd runs to end | 300 |
+| `split_parallel` | New worktrees `warmd split` adds at once, after every task file is written; 1 adds them one by one inside the task loop | 4 |
 | `merge_wait` | Seconds `warmd split` waits for a running merge of the same project | 900 |
 | `scene_rest_hours` | Hours after which a finished, unmerged task stops holding its scenes for `split`; 0 holds until merge or drop | 4 |
 | `disk_min_mb` | Space that stays free: split copies no cache and heavy runs refuse below it | 4096 |

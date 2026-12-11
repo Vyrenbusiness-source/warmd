@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split writes every task file and AGENT line first and adds the new worktrees after that, `split_parallel` at once (default 4), one `READY <task>` line each; a worktree git cannot add takes its task back with a FAIL line. Six new Unity worktrees (about 1 GB each) one after the other ran past the 120 s of a foreground call and the last task file came only at the end
 - heavy queue: first come, first served. Each waiting run holds a ticket and only the oldest live one takes a slot that comes free; before, every waiter polled on its own and a run queued for over 50 minutes while later ones went ahead
 - lint (Godot): an input action a script registers at run time (`InputMap.add_action`, also over a table of names in that file) is known; it was an error for every task that touched a caller
 - web: a lock file of a package manager this machine lacks (bun.lock without bun) falls back to npm; `warmd test` ended with "nice: 'bun': No such file or directory"
@@ -43,6 +44,8 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 - disk --free removes merged worktrees without own work and frees the caches of the rest, also ignored target/, node_modules/, dist/ (255 old worktrees, 53 GB, gave nothing back); merges free those build folders too
 
 ### Added
+- `warmd backlog` (list, add, drop, accept, start): follow-up tasks per project in `.warmd/backlog.txt`, split task lines with an optional `after=<task>`. An entry is startable when its dependencies are finished and merged and none of its files is owned by a running task; `start` splits the startable ones into the free places. Whenever places are free and such work waits, one `FREE <n> of <cap> agent places ... can start now` line says so: in split, finish, merge, status, watch (exit 3, once per change), the stop hook (queued for watch), the session start and a new PostToolUse hook on the lead's Agent calls (a foreground agent that returned frees its place at once). The lead instructions say never to leave a place empty while startable work exists (4 of 6 places stayed empty for 20 minutes while the lead merged and baked)
+- finish: open points become backlog proposals (`--open "<point>"`, `--open-file <report>`, the Open section of a report the task names or of the agent's last message); `warmd backlog accept all` takes them
 - `warmd csc [assembly...]` (Unity): compiles the changed C# of a checkout without an editor, with the editor's own Roslyn and the compiler response files of the newest Library (the base's when a worktree has none or an older copy): touched assemblies first, then every project assembly that references them. Worktrees could not compile at all before; one check takes seconds
 - quick "<message>" [-- <test command>]: a fix of at most quick_lines (30) lines straight on the base branch of the shared checkout, under the merge lock, committed on a green gate and rolled back on red with the change kept as a patch (small fixes took 10 to 25 minutes through split and an agent)
 - where-task <name>: the worktree of a task as one path, without a name every task with its worktree

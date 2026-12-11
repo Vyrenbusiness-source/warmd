@@ -3,7 +3,10 @@
 #   PreToolUse Agent a new agent on a task clears its pause marker, warmd watch waits for it again
 #   SessionStart     after a restart or compaction: the task in a task worktree, the batch state in the shared checkout
 #   SubagentStop     real tokens from the agent's transcript into the ledger, branch pushed; the last agent of a batch
-#                    starts a detached merge of the finished branches (warmd merge, rollback on red) that ends the batch
+#                    starts a detached merge of the finished branches (warmd merge, rollback on red) that ends the batch;
+#                    open points of its last message go to the backlog proposals, a FREE line to the queue warmd watch drains
+#   PostToolUse Agent the lead's agent call returned (foreground: the agent ended) or launched one (background): free
+#                    places with startable backlog work go into the lead's context as a FREE line (lib/backlog.sh)
 # warmd init installs them, warmd init --no-hooks removes them, warmd init --hooks installs only the hooks.
 # Written to .claude/settings.local.json (personal, not committed). Entries are recognised by their command ending in "hook-<name>".
 # A hook never blocks the session for long: anything slower than reading files runs detached.
@@ -21,6 +24,7 @@ hook_main() { # command args...
     hook-pre)     hook_pre;;
     hook-session) hook_session;;
     hook-subagent) hook_subagent;;
+    hook-post)    hook_post;;
     hook-compact) auto_compact;;
     hook-job)     hook_job "$@";;
     hook-merge)   hook_merge "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)";;
@@ -416,7 +420,33 @@ hook_session() {
   if [ -s "$log" ]; then
     echo "warmd: last automatic merge:"; tail -n 12 "$log"; mv -f "$log" "$log.seen"
   fi
+  # Free places and startable backlog work: the lead fills them first (lib/backlog.sh)
+  # Builtins first: a SessionStart hook has 2 s, detect_project only for a project with a backlog
+  local bf; for bf in "$main"/.warmd/backlog*.txt "$main"/*/.warmd/backlog*.txt; do
+    [ -s "$bf" ] && [ "$(type -t backlog_nudge)" = function ] || continue
+    (cd "${bf%/.warmd/*}" && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && backlog_nudge --said) 2>/dev/null; break
+  done
   return 0
+}
+
+# PostToolUse on Agent: the hook JSON of a lead's call (a subagent's own calls carry agent_id). A foreground call that
+# completed names the task its agent ended: that place counts as free, its stop job may not have run yet. Nothing to say,
+# or said before (backlog_nudge --new): no output.
+hook_post() {
+  local in="" name="" out dir re_tool='"tool_name"[[:space:]]*:[[:space:]]*"(Agent|Task)"' re_done='"status"[[:space:]]*:[[:space:]]*"completed"'
+  local re_task='[\\/]\.warmd[\\/]+tasks[\\/]+([A-Za-z0-9_.-]+)\.md'
+  IFS= read -r -d '' in || true
+  [[ $in =~ $re_tool ]] || return 0
+  [[ $in =~ \"agent_id\"[[:space:]]*: ]] && return 0
+  [[ $in =~ $re_done ]] && [[ $in =~ $re_task ]] && name="${BASH_REMATCH[1]}"
+  dir="${CLAUDE_PROJECT_DIR:-$PWD}"; dir="${dir//\\//}"
+  # Builtins first: only a project with a backlog pays for detect_project and git
+  local f found=""; for f in "$dir"/.warmd/backlog*.txt "$dir"/*/.warmd/backlog*.txt; do [ -s "$f" ] && { found="${f%/.warmd/*}"; break; }; done
+  [ -n "$found" ] || return 0
+  out="$(cd "$found" 2>/dev/null && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && [ -n "$GIT_ROOT" ] && BL_GONE="$name" backlog_nudge --new 2>/dev/null)" || return 0
+  [ -n "$out" ] || return 0
+  auto_esc_r "warmd: $out"
+  printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$REPLY"
 }
 
 # Reads the hook JSON on stdin and the agent's transcript. Prints: task name, task path, tokens, tool calls, outcome.
@@ -592,10 +622,19 @@ hook_job() {
     [ "$v" = off ] || { git remote get-url origin >/dev/null 2>&1 && git push -q -u origin HEAD 2>/dev/null; }
     hook_cool; return 0
   fi
-  bash "$WARMD_HOME/bin/warmd" finish --tokens "$tokens" --calls "$calls" --outcome "$outcome"
+  # Open points of the agent's last message go to the backlog proposals. The FREE line goes to the queue warmd watch
+  # drains, after the merge (it frees files and ends dependencies): this job's output reaches no one.
+  BL_NO_NUDGE=1 bash "$WARMD_HOME/bin/warmd" finish --tokens "$tokens" --calls "$calls" --outcome "$outcome" --open-last "$common/warmd-handoff/$name.md"
   hook_cool
   printf '%s\t%s\t%s\n' "$here" "$outcome" "$(git -C "$here" branch --show-current 2>/dev/null)" >> "$common/warmd-batch-done"
   hook_merge "$common"
+  # Only a project with a backlog pays the warmd start
+  local m f; m="$(hook_mainwt "$common")"
+  for f in "$m"/.warmd/backlog*.txt "$m"/*/.warmd/backlog*.txt; do
+    [ -s "$f" ] || continue
+    ( cd "${f%/.warmd/*}" 2>/dev/null && BL_NO_NUDGE=0 bash "$WARMD_HOME/bin/warmd" backlog nudge --queue >/dev/null 2>&1 ); break
+  done
+  return 0
 }
 
 # The agent is gone, its warm engine is not: an idle editor holds gigabytes for 30 minutes while the next agents wait for RAM.
@@ -629,6 +668,7 @@ hook_merge() { # common dir
   local common="$1" batch="$1/warmd-batch" done="$1/warmd-batch-done" lock="$1/warmd-automerge.lock" log="$1/warmd-automerge.log"
   local main wt br oc out rc pid keep="" first=1 merged=0 todo=()
   [ -s "$batch" ] || return 0
+  export BL_NO_NUDGE=1   # its warmd merge writes into a log: a FREE line there would count as said to the lead
   # Finished by wt_finished, not by the path alone: a reused worktree whose line names the branch of its previous task
   # holds a new task that still runs, the batch is not over (it ended and dropped the running worktree from the marker).
   declare -F wt_finished >/dev/null || . "$WARMD_HOME/lib/team.sh"
@@ -772,7 +812,7 @@ hook_edit() {
   "$(hook_py)" -c '
 import json, os, re, sys
 mode, path, self = sys.argv[1:4]
-ours = re.compile(r"warmd.* hook-(pre|session|subagent|compact)$")
+ours = re.compile(r"warmd.* hook-(pre|session|subagent|compact|post)$")
 try:
     data = json.load(open(path))
 except FileNotFoundError:
@@ -794,6 +834,7 @@ if mode == "add":
     hooks.setdefault("SessionStart", []).append({"hooks": [{"type": "command", "command": self + " hook-session"}]})
     hooks.setdefault("SubagentStop", []).append({"hooks": [{"type": "command", "command": self + " hook-subagent"}]})
     hooks.setdefault("PreCompact", []).append({"hooks": [{"type": "command", "command": self + " hook-compact"}]})
+    hooks.setdefault("PostToolUse", []).append({"matcher": "Agent|Task", "hooks": [{"type": "command", "command": self + " hook-post"}]})
 if not hooks:
     del data["hooks"]
 if not data:
@@ -812,7 +853,7 @@ hook_install() {
   [ "${WARMD_PLUGIN:-0}" = 1 ] && { echo "OK hooks come from the warmd plugin, nothing written to $f"; return 0; }
   hook_py >/dev/null || { echo "FAIL warmd hooks need python3 or python to edit $f"; return 1; }
   hook_edit add "$f" "$(hook_self)" || return 1
-  echo "OK hooks installed in $f (noisy commands via warmd run, state back after restart or compact, agents recorded and merged on stop). Remove: warmd init --no-hooks"
+  echo "OK hooks installed in $f (noisy commands via warmd run, state back after restart or compact, agents recorded and merged on stop, free agent places said when an agent ends). Remove: warmd init --no-hooks"
 }
 
 # Hooks written by an older warmd (PreToolUse only on Bash: Agent calls never cleared pause markers) get the current
@@ -825,7 +866,7 @@ hook_refresh() {
   [ -n "$(type -t native_path)" ] || . "$WARMD_HOME/lib/platform.sh"
   # MSYS hands python C:/... for /c/...: either spelling is the current warmd
   grep -q '"matcher": *"Bash|Agent|Task"' "$f" && grep -qF -e "\"$self hook-pre\"" -e "\"$(native_path "$self") hook-pre\"" "$f" \
-    && [ "$(grep -cE ' hook-(pre|session|subagent|compact)"' "$f")" = 4 ] && return 0
+    && [ "$(grep -cE ' hook-(pre|session|subagent|compact|post)"' "$f")" = 5 ] && return 0
   hook_py >/dev/null && hook_edit add "$f" "$self" >/dev/null 2>&1 && echo "warmd: hooks in $f renewed to the current form."
   return 0
 }

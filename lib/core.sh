@@ -634,6 +634,11 @@ common_status() {
   echo "heavy runs: ${#held[@]} of $(slots_max)"
   [ -n "$(type -t team_agents)" ] || . "$WARMD_HOME/lib/team.sh" 2>/dev/null
   [ -n "$(type -t team_agents)" ] && echo "parallel agents: up to $(team_agents)${CFG_agents:+ (warmd.conf)}"
+  # Places and the backlog (lib/backlog.sh): a free place with startable work is said with the command that fills it
+  if [ -n "$GIT_ROOT" ] && [ "$(type -t bl_scan)" = function ]; then
+    bl_scan; echo "agent places: $BL_RUN of $BL_CAP used, $BL_FREE free; backlog: ${#BL_READY[@]} startable of $BL_N$([ "$BL_PROP" -gt 0 ] && echo ", $BL_PROP proposed")"
+    backlog_nudge || true
+  fi
   local m avail total; if m="$(tune_mem)"; then read -r avail total <<< "$m"; echo "RAM free: $(( avail / 1048576 )) MB of $(( total / 1048576 )) MB ($(( avail * 100 / total ))%)"; fi
   # Every Unity editor on the machine with its project: an editor someone else started blocks this project's daemon
   local pid path flags what n=0 mine=0 me; me="$(native_path "$PROJECT")"; me="${me%/}"

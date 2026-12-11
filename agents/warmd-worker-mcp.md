@@ -13,4 +13,5 @@ Do one task. Read the task file the prompt names, then the shared brief.
 - Long runs (Unity tests, a run that waits in the queue) start in the background, then wait for the notification. Never start a second run while one runs. Waiting in the queue is no failure: never ESCALATE for it.
 - Commit after 15 minutes and before long runs.
 - After 2 failed fixes of one error, end with `ESCALATE: <cause>`.
-- No progress messages. Last message: at most 4 terse lines: result, open points, `warmd finish` output.
+- Open points (found, not yours to fix, left over): one `warmd finish --open "<point>"` each, they go to the lead's backlog.
+- No progress messages. Last message: at most 4 terse lines: result, `Open:` with the open points, `warmd finish` output with its FREE line if it printed one.

@@ -82,6 +82,24 @@ expect "a slow worktree add prints one WAIT line" '^WAIT split q2: its worktree 
 expect "one line for the step, not one per poll" '^1$' "$(echo "$out" | grep -c '^WAIT split q2: its worktree')"
 rm -f .git/hooks/post-checkout
 
+# (7) new worktrees are added after every task file, several at once: AGENT lines first, one READY line per worktree.
+# One that git cannot add (a branch warmd/p3/sub blocks warmd/p3) is taken back: FAIL, no task file, not in the batch.
+"$WARMD" batch-done >/dev/null
+git branch warmd/p3/sub
+printf 'p1 | goal | y | src/c.ts\np2 | goal | y | src/d.ts\np3 | goal | y | src/e.ts\n' > t7.txt
+out="$("$WARMD" split t7.txt 2>&1)"; rc=$?
+expect "every AGENT line comes before the worktrees are added" '^AGENT p1: .*AGENT p2: .*AGENT p3: .*READY p[12]: ' "$(echo "$out" | grep -E '^(AGENT|READY) ' | tr '\n' ' ')"
+expect "one READY line per added worktree" '^2$' "$(echo "$out" | grep -c '^READY p[12]: ')"
+expect "a worktree git cannot add takes its task back" '^FAIL p3: worktree not created: .*Do not start its AGENT line' "$out"
+expect "the summary counts it" '^OK 2 tasks split, 1 failed: p3\.' "$out"
+expect "split with it ends with exit 1" '^1$' "$rc"
+[ -f .warmd/tasks/p3.md ] && { echo "FAIL the task file of p3 stays"; fails=$((fails+1)); } || echo "ok   no task file for p3"
+refuse "p3 is not in the batch" '/p3$' "$(cat "$(git rev-parse --path-format=absolute --git-common-dir)/warmd-batch")"
+refuse "p3 owns no files in the brief" '^- p3:' "$(cat "$(git rev-parse --path-format=absolute --git-common-dir)/warmd-shared.md")"
+expect "the added worktrees are on their branches" '\[warmd/p2\]' "$(git worktree list)"
+expect "an added worktree's task file names its folder" "cd \".*/p1\"" "$(head -1 .warmd/tasks/p1.md)"
+"$WARMD" batch-done >/dev/null
+
 # (6) Godot: a reused worktree kept the import cache of its older task. After the checkout to the base, an audio file
 # merged since then had an import with the old source_md5 and a test played the old recording. The base's import of
 # the same file is copied; with no such import in the base the worktree is imported. A stub engine counts imports.
