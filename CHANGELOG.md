@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- disk --free, drop: a worktree whose ignored build output lies deeper than 260 characters is removed (git runs with `core.longpaths`, then rm, then a `\\?\` path); git stopped with "Filename too long" and the worktrees stayed. The merged branch of a removed worktree goes too; a worktree that still cannot be deleted is named in a WARN line
 - merge: a gate test that was red before the merge already, for the same reason, no longer blocks it. A red gate test runs once on the state before the merge (remembered per base commit in `.warmd/gate-base.tsv`); only reds the merge brought roll it back, the others are named in a WARN line. `gate_baseline=0` counts every red
 - status, stop: a Unity editor the Hub started (`"Unity.exe" "-projectPath" "D:\x y\Game"`, the flag itself in quotes) is found; before, `warmd status` said "Unity editors: none running" with the editor open. `Library/EditorInstance.json` of a running editor counts too
 - split: a reused Godot worktree no longer plays old assets: an import whose source_md5 no longer matches its file is copied from the base when the base has the same import, else the worktree is imported; the line says "took N newer imports from the base" (a test played the old recordings, .godot/imported was older than the merged audio)
