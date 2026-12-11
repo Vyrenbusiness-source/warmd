@@ -1214,17 +1214,24 @@ team_finish() {
 # --open "<point>" (repeatable), --open-file <report> (its Open section), --open-last <handoff note> (the Open section of
 # the agent's last message, the stop hook passes it), and the Open section of a .md report the task's Goal or Done when names.
 finish_open() { # task worktree finish-args...
-  local task="$1" wt="$2" pts=() p; shift 2
+  local task="$1" wt="$2" p tf="" mode; shift 2
   [ "$(type -t backlog_propose)" = function ] || return 0
+  # No fork while there is nothing to say: the stop job of every agent passes here (the hook suite waits 20 s for it)
+  BL_PTS=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --open) [ -n "${2:-}" ] && pts+=("$2"); shift;;
-      --open-file|--open-last) if [ -f "${2:-}" ]; then while IFS= read -r p; do pts+=("$p"); done < <(bl_open_parse "$2" "$([ "$1" = --open-last ] && echo last)"); fi; shift;;
+      --open) [ -n "${2:-}" ] && BL_PTS+=("$2"); shift;;
+      --open-file|--open-last) mode=""; [ "$1" = --open-last ] && mode=last; [ -f "${2:-}" ] && bl_open_into "$2" "$mode"; shift;;
     esac
     shift
   done
-  while IFS= read -r p; do [ -n "$p" ] && pts+=("$p"); done < <(backlog_report_points "$(ledger_taskdir)/$task.md" "$wt")
-  [ ${#pts[@]} = 0 ] || backlog_propose "$task" "${pts[@]}"
+  # The task file from the handoff index (builtin read), git only without one
+  p="${common:-}"; [ -n "$p" ] || p="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"   # team_finish knows it
+  p="$p/warmd-handoff/$task.task"
+  { IFS= read -r tf < "$p"; } 2>/dev/null; tf="${tf%$'\r'}"
+  [ -f "$tf" ] || tf="$(ledger_taskdir)/$task.md"
+  backlog_report_points "$tf" "$wt"
+  [ ${#BL_PTS[@]} = 0 ] || backlog_propose "$task" "${BL_PTS[@]}"
   backlog_nudge || true
 }
 

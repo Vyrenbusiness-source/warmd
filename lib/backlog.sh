@@ -146,10 +146,14 @@ backlog_nudge() {
 # Offen, Offene Punkte, Follow-ups, Todo; Markdown # or ** or a colon) starts the list, a blank line after it or the next
 # heading ends it; every bullet or numbered line in it is one point. "Open: <text>" on one line is one point.
 # "none", "keine", "-" are none. --last reads only the last "## Last message" section (the stop hook's handoff note).
+# bl_open_into <file> [last]: the same points appended to BL_PTS, awk only when the file names an open section
+bl_open_into() {
+  local x="" l; { IFS= read -r -d '' x < "$1"; } 2>/dev/null; x="${x,,}"
+  [[ $x == *open* || $x == *offen* || $x == *follow* || $x == *todo* || $x == *next* ]] || return 0
+  while IFS= read -r l; do [ -n "$l" ] && BL_PTS+=("$l"); done < <(bl_open_parse "$1" "${2:-}")
+}
 bl_open_parse() {
   [ -f "$1" ] || return 0
-  local x=""; { IFS= read -r -d '' x < "$1"; } 2>/dev/null
-  [[ ${x,,} == *open* || ${x,,} == *offen* || ${x,,} == *follow* || ${x,,} == *todo* || ${x,,} == *next* ]] || return 0   # no awk for a report without one
   awk -v last="${2:-}" '
     function norm(s) { gsub(/\r/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function head(s,   t) { t = tolower(s); gsub(/[#*_]/, "", t); t = norm(t); sub(/:$/, "", t); t = norm(t)
@@ -201,8 +205,8 @@ backlog_propose() {
   [ $n -gt 0 ] && echo "OPEN $n point$([ $n = 1 ] || echo s) of $task saved as backlog proposals:$added. Lead: warmd backlog accept all (or <name>), then warmd backlog start"
   return 0
 }
-# backlog_from_task <task> <worktree>: the open points the task's own report holds: a .md file its Goal or Done when
-# line names (relative to the worktree, or absolute) with an Open section
+# backlog_report_points <taskfile> <worktree>: into BL_PTS the open points of the task's own report: a .md file its
+# Goal or Done when line names (relative to the worktree, or absolute) with an Open section
 backlog_report_points() {
   local tf="$1" wt="$2" w p l seen=" "
   [ -f "$tf" ] || return 0
@@ -214,7 +218,7 @@ backlog_report_points() {
       w="${w%.}"; [[ $w == *.md ]] || continue
       p="$w"; [ -f "$p" ] || p="$wt/$w"; [ -f "$p" ] || continue
       case "$seen" in *" $p "*) continue;; esac; seen="$seen$p "
-      bl_open_parse "$p"
+      bl_open_into "$p"
     done
   done < "$tf"
 }
