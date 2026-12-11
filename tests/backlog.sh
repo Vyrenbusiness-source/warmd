@@ -97,6 +97,9 @@ expect "a returned agent frees its place in the lead's context" '"hookEventName"
 out="$(post "" completed 2>&1)"
 [ -z "$out" ] && echo "ok   the hook says it once" || { echo "FAIL hook said it twice: $out"; fails=$((fails+1)); }
 
+out="$(printf '{"source":"startup"}' | CLAUDE_PROJECT_DIR="$TMP/app" "$WARMD" hook-session 2>&1)"
+expect "a new lead session hears of the free places" '^FREE [0-9] of 2 agent places, .* can start now: c' "$out"
+
 # (8) split: a line whose after= task is not done waits, the backlog keeps it
 printf 'z | goal z | y | src/d.ts | after=b\n' > z.txt
 out="$("$WARMD" split z.txt 2>&1)"
