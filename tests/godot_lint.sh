@@ -152,7 +152,7 @@ cat > "$STUB" <<'EOF'
 in="$WARMD_LINT_IN"; command -v cygpath >/dev/null 2>&1 && in="$(cygpath -u "$in")"
 echo "$*" >> "${in%/*}/stub.calls"
 while IFS=$'\t' read -r k v; do
-  case "$v" in jupm|Scroe|MENU_MISSING|res://missing.png|res://asked.cfg|res://quiet.png) r=missing;; *) r=ok;; esac
+  case "$v" in jupm|hud_map|Scroe|MENU_MISSING|res://missing.png|res://asked.cfg|res://quiet.png) r=missing;; *) r=ok;; esac
   printf 'LINT %s\t%s\t%s\n' "$k" "$v" "$r"
 done < "$in"
 echo "LINT END"
@@ -168,6 +168,12 @@ refuse "a line with warmd: nolint gives no res:// finding" 'res://quiet.png' "$o
 refuse "stub engine: what the engine knows is no finding" 'ui_accept' "$out"
 [ "$(wc -l < .warmd/run/stub.calls)" = 1 ] && ok "one engine start for all candidates" || no "engine started $(wc -l < .warmd/run/stub.calls) times"
 rm -f .warmd/run/stub.calls
+# An action a script registers at run time (InputMap.add_action over a table of names) is known, the engine is not asked
+printf 'extends Node\n\nconst ACTIONS := [\n\t["hud_map", KEY_M],\n]\n\nfunc _ready() -> void:\n\tfor a in ACTIONS:\n\t\tInputMap.add_action(a[0])\n' > input_setup.gd
+printf 'extends Node\n\nfunc _process(_d: float) -> void:\n\tif Input.is_action_just_pressed("hud_map"):\n\t\tpass\n' > hud.gd
+out="$(WARMD_GODOT="$STUB" "$WARMD" lint hud.gd)"
+refuse "an action registered at run time is no finding" 'hud_map' "$out"
+rm -f .warmd/run/stub.calls input_setup.gd hud.gd
 printf 'extends Node\n\nfunc _ready() -> void:\n\tif Input.is_action_pressed("jump"):\n\t\tget_node("/root/Score")\n' > clean.gd
 out="$(WARMD_GODOT="$STUB" "$WARMD" lint clean.gd)"
 expect "all settled by project.godot: green" '^OK lint: 1 files, 0 errors, 0 warnings' "$out"

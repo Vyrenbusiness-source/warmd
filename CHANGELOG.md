@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- lint (Godot): an input action a script registers at run time (`InputMap.add_action`, also over a table of names in that file) is known; it was an error for every task that touched a caller
 - web: a lock file of a package manager this machine lacks (bun.lock without bun) falls back to npm; `warmd test` ended with "nice: 'bun': No such file or directory"
 - init names the Markdown files most of the last 200 commits edit and that have no merge driver, with the `<file> merge=union` line for .gitattributes (said, never written); a merge whose conflicts are all Markdown files says the same. Docs every agent adds to conflicted in nearly every merge
 - split: a task whose branch is merged takes no agent place any more, also without its finished line ("10 of 10 agents run" after a round of merged tasks); the WAIT line names the tasks that hold the places. `warmd finish --task <name>` in the base checkout ends a task with a worktree too: marked finished, nothing pushed, uncommitted work named

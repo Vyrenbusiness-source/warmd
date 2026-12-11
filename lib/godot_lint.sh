@@ -134,6 +134,8 @@ FILENAME == PG { sub(/\r$/, "")
   if (sec == "[internationalization]" && $0 ~ /^locale\/translations=/) trs = 1
   next }
 FILENAME == FILES { sub(/\r$/, ""); have[$0] = 1; low[tolower($0)] = $0; next }
+# Actions a script registers at run time (InputMap.add_action): every quoted name in such a file counts, a table of names too
+FILENAME == ACTIONS { sub(/\r$/, ""); t = $0; while (match(t, /"[^"]*"/)) { act[substr(t, RSTART + 1, RLENGTH - 2)] = 1; t = substr(t, RSTART + RLENGTH) }; next }
 FILENAME == GROUPS { sub(/\r$/, "")
   if ($0 ~ /^add_to_group/) { if (match($0, /"[^"]*"/)) grp[substr($0, RSTART + 1, RLENGTH - 2)] = 1; else dyn = 1 }
   else { t = $0; while (match(t, /"[^"]*"/)) { grp[substr(t, RSTART + 1, RLENGTH - 2)] = 1; t = substr(t, RSTART + RLENGTH) } }
@@ -173,11 +175,17 @@ godot_lint() {
   if grep -q '^C	group	' "$raw"; then
     grep -rhoEs --include='*.gd' --include='*.tscn' -e 'add_to_group\( *&?("[^"]*"|[^"& )][^),]*)' -e 'groups=\[[^]]*\]' "$PROJECT" --exclude-dir=.godot --exclude-dir=.git > "$RUN/lint.groups"
   fi
+  # An action missing from [input] may be registered at run time: the lines of every script that calls InputMap.add_action
+  # (its quoted names, a table of names in that file too). One grep over the scripts, only when an action is in question.
+  : > "$RUN/lint.actions"
+  if grep -q '^C	action	' "$raw"; then
+    local af; while IFS= read -r af; do grep -hoE '"[^"]*"' "$af" >> "$RUN/lint.actions" 2>/dev/null; done < <(grep -rlsE --include='*.gd' 'InputMap\.add_action\(' "$PROJECT" --exclude-dir=.godot --exclude-dir=.git)
+  fi
   if grep -q '^R	' "$raw" && grep -rqsE --include='*.gd' '(^|[^A-Za-z0-9_.])seed\(' "$PROJECT" --exclude-dir=.godot --exclude-dir=.git --exclude-dir=addons; then
     sed -i '/^R	/d' "$raw"
   fi
-  awk -F'\t' -v PG="$PROJECT/project.godot" -v FILES="$RUN/lint.files" -v GROUPS="$RUN/lint.groups" "$LINT_RESOLVE_AWK" \
-    "$PROJECT/project.godot" "$RUN/lint.files" "$RUN/lint.groups" "$raw" > "$res"
+  awk -F'\t' -v PG="$PROJECT/project.godot" -v FILES="$RUN/lint.files" -v GROUPS="$RUN/lint.groups" -v ACTIONS="$RUN/lint.actions" "$LINT_RESOLVE_AWK" \
+    "$PROJECT/project.godot" "$RUN/lint.files" "$RUN/lint.groups" "$RUN/lint.actions" "$raw" > "$res"
   # The engine only for what is still open, one start for all of it
   : > "$log"
   if grep -q '^Q	' "$res"; then
