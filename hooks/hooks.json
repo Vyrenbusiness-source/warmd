@@ -11,6 +11,9 @@
     ],
     "PreCompact": [
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/warmd\" hook-compact --plugin" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/warmd\" hook-post --plugin" }] }
     ]
   }
 }

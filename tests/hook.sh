@@ -110,6 +110,7 @@ assert any(g["matcher"] == "Edit" for g in pre)
 assert any(g["matcher"] == "Bash|Agent|Task" and g["hooks"][0]["command"].endswith(" hook-pre") for g in pre)
 assert "matcher" not in ses[0] and ses[0]["hooks"][0]["command"].endswith(" hook-session")
 assert sub[0]["hooks"][0]["command"].endswith(" hook-subagent")
+assert any(g["matcher"] == "Agent|Task" and g["hooks"][0]["command"].endswith(" hook-post") for g in d["hooks"]["PostToolUse"])
 PYEOF
 "$WARMD" init --hooks >/dev/null
 [ "$(grep -c 'hook-pre' "$S")" = 1 ] && ok "second init --hooks adds no duplicate" || no "duplicate hook entries"
