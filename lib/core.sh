@@ -694,11 +694,28 @@ common_init() {
   done
   [ $done = 1 ] || instr_sync "$root/AGENTS.md"
   echo "OK agent definitions in .claude/agents, instructions in CLAUDE.md or AGENTS.md"
+  init_union_hint "$root"
   # A session started in another folder never sees these agents (lib/team.sh session_dir_r)
   if [ "$(type -t session_dir_r)" = function ]; then
     session_dir_r; local a b; a="$(native_path "${REPLY:-?}")"; b="$(native_path "$root")"
     [ "${a,,}" = "${b,,}" ] || echo "WARN this Claude Code session started in ${REPLY:+$(native_path "$REPLY")}${REPLY:-another folder}, its Agent tool does not see $(native_path "$root")/.claude/agents. Start Claude Code in $(native_path "$root"); until then warmd split prints FALLBACK lines for general-purpose agents"
   fi
+}
+
+# Docs every branch adds to (a changelog, a progress list) conflicted in nearly every merge of parallel agents. init names
+# the Markdown files most of the last 200 commits touched that have no merge driver yet, and the .gitattributes line that
+# keeps the lines of both sides (merge=union). Only said, never written: union suits files whose lines are only added.
+init_union_hint() { # root
+  local n f l=()
+  git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1 || return 0
+  while read -r n f; do
+    [ "$n" -ge "${WARMD_UNION_MIN:-5}" ] 2>/dev/null || continue
+    [[ $(git -C "$1" check-attr merge -- "$f" 2>/dev/null) == *": merge: unspecified" ]] || continue
+    l+=("$f")
+  done < <(git -C "$1" log -200 --format= --name-only -- '*.md' 2>/dev/null | tr -d '\r' | grep -v '^$' | sort | uniq -c | sort -rn | head -5)
+  [ ${#l[@]} -gt 0 ] || return 0
+  echo "NOTE Markdown files most commits edit, parallel branches conflict there: ${l[*]}. For a file whose lines are only added (changelog, progress list), this line in .gitattributes keeps both sides at a merge:"
+  for f in "${l[@]}"; do echo "  $f merge=union"; done
 }
 
 # The warmd block in CLAUDE.md or AGENTS.md stays current: between its markers it is replaced when warmd brings a newer one

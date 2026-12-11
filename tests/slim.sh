@@ -32,6 +32,14 @@ expect "second run changes nothing" "OK slim: 0 agent" "$out"
 WARMD_SLIM_TOOLS="Read" "$WARMD" init --slim >/dev/null 2>&1
 [ ! -d "$TMP/p/.claude/settings.json" ] && ok "settings untouched" || no "settings written"
 out="$("$WARMD" init 2>&1)"; expect "plain init still works" "^OK agent definitions" "$out"
+# A Markdown file most commits edit (parallel branches conflict there) is named with its merge=union line
+for i in 1 2 3 4 5; do echo "- entry $i" >> PROGRESS.md; git add PROGRESS.md; git commit -qm "p$i"; done
+out="$("$WARMD" init 2>&1)"
+expect "init names a Markdown file most commits edit" "^NOTE Markdown files most commits edit, .*PROGRESS\.md" "$out"
+expect "with the .gitattributes line for it" "^  PROGRESS\.md merge=union$" "$out"
+echo 'PROGRESS.md merge=union' > .gitattributes
+out="$("$WARMD" init 2>&1)"
+case "$out" in *"NOTE Markdown"*) no "a file with a merge driver is named again: $out";; *) ok "a file that has its merge driver is not named again";; esac
 
 if [ "${SLIM_LIVE:-0}" = 1 ]; then
   export WARMD_HOME="$HERE"; . "$HERE/lib/platform.sh"; . "$HERE/lib/slim.sh"

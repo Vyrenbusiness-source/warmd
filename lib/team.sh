@@ -1452,6 +1452,7 @@ team_merge() {
       if [ "${WARMD_MERGE_ATOMIC:-0}" != 1 ] && git -C "$GIT_ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null; then
         printf '%s\n%s\n%s\n%s\n%s\n' "$start" "$nogate" "${brs[*]:$((i+1))}" "${merged[*]}" "$gt" > "$q"
         echo "FAIL conflict in $(echo "$out" | grep -c CONFLICT) files of $br${merged[0]:+ (merged before it: ${merged[*]})}, resolve them and run warmd merge --continue"; echo "$out" | grep CONFLICT | head -8 | cut -c1-160
+        echo "$out" | grep CONFLICT | grep -qvE "\.md$" || echo "NOTE only Markdown files conflict: for a file whose lines are only added (changelog, progress list), \"<file> merge=union\" in .gitattributes keeps both sides next time"
       else
         # WARMD_MERGE_ATOMIC=1 (the batch merge of the hooks): a conflict rolls back all, nobody is there to resolve it
         git -C "$GIT_ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null && git -C "$GIT_ROOT" merge --abort 2>/dev/null
