@@ -38,7 +38,8 @@ jobs:
       - name: Install shellcheck
         run: |
           curl -fsSL -o sc.zip https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.zip
-          unzip -q sc.zip -d "$HOME/sc"
+          # The runner's Git Bash has no unzip any more: PowerShell ships with every Windows image.
+          powershell -NoProfile -Command "Expand-Archive -Force -Path sc.zip -DestinationPath '$(cygpath -w "$HOME/sc")'"
       - run: '"$HOME/sc/shellcheck.exe" --severity=error --shell=bash bin/warmd lib/*.sh adapters/*.sh install.sh tests/run.sh tests/tune.sh tests/install.sh'
       - name: Every self-test suite is in exactly one group
         run: bash tests/run.sh --guard
@@ -70,7 +71,7 @@ jobs:
         run: |
           if [ ! -f "$HOME/godot/Godot_v4.4.1-stable_win64_console.exe" ]; then
             curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_win64.exe.zip
-            unzip -q godot.zip -d "$HOME/godot"
+            powershell -NoProfile -Command "Expand-Archive -Force -Path godot.zip -DestinationPath '$(cygpath -w "$HOME/godot")'"
           fi
           echo "WARMD_GODOT=$HOME/godot/Godot_v4.4.1-stable_win64_console.exe" >> "$GITHUB_ENV"
       - run: bash tests/godot.sh
