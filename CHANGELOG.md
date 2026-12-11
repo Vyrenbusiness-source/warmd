@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- web: a lock file of a package manager this machine lacks (bun.lock without bun) falls back to npm; `warmd test` ended with "nice: 'bun': No such file or directory"
 - init names the Markdown files most of the last 200 commits edit and that have no merge driver, with the `<file> merge=union` line for .gitattributes (said, never written); a merge whose conflicts are all Markdown files says the same. Docs every agent adds to conflicted in nearly every merge
 - split: a task whose branch is merged takes no agent place any more, also without its finished line ("10 of 10 agents run" after a round of merged tasks); the WAIT line names the tasks that hold the places. `warmd finish --task <name>` in the base checkout ends a task with a worktree too: marked finished, nothing pushed, uncommitted work named
 - disk --free, drop: a worktree whose ignored build output lies deeper than 260 characters is removed (git runs with `core.longpaths`, then rm, then a `\\?\` path); git stopped with "Filename too long" and the worktrees stayed. The merged branch of a removed worktree goes too; a worktree that still cannot be deleted is named in a WARN line

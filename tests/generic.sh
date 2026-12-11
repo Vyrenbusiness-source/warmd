@@ -226,6 +226,11 @@ k5="$(WARMD_VERSION=9.9.9 gkey)"; [ "$k5" != "$k4" ] && ok "the warmd version ch
 k6="$(WARMD_GFX=1 gkey)"; [ "$k6" != "$k4" ] && ok "WARMD_GFX changes the key" || no "WARMD_GFX not in the key"
 cd "$HERE" || exit 1
 
+# Web: a lock file of a package manager the machine lacks falls back to npm (bun.lock next to package-lock.json)
+mkdir -p "$TMP/bunapp"; : > "$TMP/bunapp/bun.lock"; : > "$TMP/bunapp/package-lock.json"
+expect "a missing bun falls back to npm" '^npm$' "$(PROJECT="$TMP/bunapp" bash -c '. "$1/adapters/web.sh" 2>/dev/null; command() { [ "$2" = bun ] && return 1; builtin command "$@"; }; pm' _ "$HERE")"
+expect "a present bun stays bun" '^bun$' "$(PROJECT="$TMP/bunapp" bash -c '. "$1/adapters/web.sh" 2>/dev/null; command() { [ "$2" = bun ] && return 0; builtin command "$@"; }; pm' _ "$HERE")"
+
 echo
 [ $fails = 0 ] && echo "all green" || echo "$fails failed"
 cd "$HERE" || exit 1; rm -rf "$TMP" 2>/dev/null
