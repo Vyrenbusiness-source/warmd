@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- status, stop: a Unity editor the Hub started (`"Unity.exe" "-projectPath" "D:\x y\Game"`, the flag itself in quotes) is found; before, `warmd status` said "Unity editors: none running" with the editor open. `Library/EditorInstance.json` of a running editor counts too
 - split: a reused Godot worktree no longer plays old assets: an import whose source_md5 no longer matches its file is copied from the base when the base has the same import, else the worktree is imported; the line says "took N newer imports from the base" (a test played the old recordings, .godot/imported was older than the merged audio)
 - split prints one `OK <task>: <worktree>` line per task: a reused worktree keeps the folder name of an older task (ton-abgleich lived in einsatz-auftraege) and callers grepped git worktree list for the path
 - split: reusing a worktree checks every old worktree with builtins first and runs git only for the ones that pass (nine program starts per old worktree before: 40 old worktrees 21 s, now 8 s per 2-task split); a Godot worktree gets its .godot by one robocopy with 16 threads (766 MB: 8 s with cp -R, 3 s); a step over 10 s prints one "WAIT split <task>: <step> (Ns)" line (WARMD_SPLIT_SAY)

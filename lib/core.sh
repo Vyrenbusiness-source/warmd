@@ -617,12 +617,18 @@ common_status() {
   [ -n "$(type -t team_agents)" ] && echo "parallel agents: up to $(team_agents)${CFG_agents:+ (warmd.conf)}"
   local m avail total; if m="$(tune_mem)"; then read -r avail total <<< "$m"; echo "RAM free: $(( avail / 1048576 )) MB of $(( total / 1048576 )) MB ($(( avail * 100 / total ))%)"; fi
   # Every Unity editor on the machine with its project: an editor someone else started blocks this project's daemon
-  local pid path flags what n=0
+  local pid path flags what n=0 mine=0 me; me="$(native_path "$PROJECT")"; me="${me%/}"
   while IFS='	' read -r pid path flags; do
     [ -n "$pid" ] || continue; n=$((n+1))
     case "$flags" in *d*) what="warmd daemon";; *b*) what=batchmode;; *) what=window;; esac
-    echo "Unity pid $pid: $path ($what)$([ "${path,,}" = "$(native_path "$PROJECT" | tr '[:upper:]' '[:lower:]')" ] && echo ", this project")"
+    echo "Unity pid $pid: $path ($what)$([ "${path,,}" = "${me,,}" ] && echo ", this project")"
+    [ "${path,,}" = "${me,,}" ] && mine=1
   done < <([ "$KIND" = unity ] || [ "${WARMD_STATUS_UNITY:-0}" = 1 ] && unity_procs)
+  # The editor writes Library/EditorInstance.json while it has the project open: it counts even when its command line
+  # names the project in a form the process list does not show
+  if [ "$KIND" = unity ] && [ $mine = 0 ] && unity_instance_pid "$PROJECT"; then
+    echo "Unity pid $REPLY: $me (window, Library/EditorInstance.json), this project"; n=$((n+1))
+  fi
   [ "$KIND" = unity ] && [ $n = 0 ] && echo "Unity editors: none running"
   # The running batch: per branch its last commit and how old it is
   local b wt line now; b="$([ -n "$GIT_ROOT" ] && git -C "$PROJECT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/warmd-batch"

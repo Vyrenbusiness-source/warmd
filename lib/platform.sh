@@ -135,17 +135,42 @@ cpu_count() {
 # Unity editors by command line, AssetImportWorkers left out: one line per editor, pid<TAB>projectPath<TAB>flags
 # (b = -batchmode, d = warmd's daemon). Pids are system pids; the path has forward slashes and no trailing slash.
 unity_procs() {
+  local pid c
   if [ "$OS" = win ]; then
     # shellcheck disable=SC2016  # PowerShell variables, not bash ones
-    printf '%s\n' 'Get-CimInstance Win32_Process | ForEach-Object { $c = $_.CommandLine; if ($c -and $c -notmatch "AssetImportWorker|Get-CimInstance" -and $c -match "[^A-Za-z0-9]Unity(\.exe)?""?\s" -and $c -match "-projectPath\s+(?:""([^""]+)""|(\S+))") { $p = $matches[1]; if (-not $p) { $p = $matches[2] }; $f = ""; if ($c -match "-batchmode") { $f += "b" }; if ($c -match "warmd-daemon") { $f += "d" }; "{0}`t{1}`t{2}" -f $_.ProcessId, $p.Replace("\", "/").TrimEnd("/"), $f } }' \
-      | powershell.exe -NoProfile -NonInteractive -Command - 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+	'
+    printf '%s\n' 'Get-CimInstance Win32_Process | ForEach-Object { $c = $_.CommandLine; if ($c -and $c -notmatch "AssetImportWorker|Get-CimInstance" -and $c -match "[^A-Za-z0-9]Unity(\.exe)?""?\s") { "{0}`t{1}" -f $_.ProcessId, $c } }' \
+      | powershell.exe -NoProfile -NonInteractive -Command - 2>/dev/null | tr -d '\r'
   else
-    ps -eo pid=,args= 2>/dev/null | grep -E '[/ ]Unity( |$)|Unity\.app' | grep -v -e AssetImportWorker -e grep | while read -r pid args; do
-      p="$(printf '%s' "$args" | sed -nE 's/.*-projectPath +("([^"]+)"|([^ ]+)).*/\2\3/p')"; [ -n "$p" ] || continue
-      f=""; case " $args " in *" -batchmode "*) f=b;; esac; case "$args" in *warmd-daemon*) f="${f}d";; esac
-      printf '%s\t%s\t%s\n' "$pid" "${p%/}" "$f"
-    done
-  fi
+    ps -eo pid=,args= 2>/dev/null | grep -E '[/ ]Unity( |$)|Unity\.app' | grep -v -e AssetImportWorker -e grep | sed -E 's/^ *([0-9]+) +/\1\t/'
+  fi | while IFS=$'\t' read -r pid c; do
+    [[ $pid =~ ^[0-9]+$ ]] && unity_cmd_r "$c" && printf '%s\t%s\n' "$pid" "$REPLY"
+  done; return 0
+}
+# unity_cmd_r <command line>: REPLY = projectPath<TAB>flags of a Unity editor's command line, 1 without a project path.
+# The Hub starts the editor as "Unity.exe" "-projectPath" "D:\x y\Game": the flag itself in quotes, any case. A regex that
+# wanted a space right after -projectPath saw no editor at all ("Unity editors: none running" with the editor open).
+unity_cmd_r() {
+  local c="$1" p f="" re='-projectpath"?[[:space:]]+("([^"]+)"|([^[:space:]"]+))' rb='(^|[[:space:]"])-batchmode([[:space:]"]|$)' nc=0
+  shopt -q nocasematch && nc=1; shopt -s nocasematch
+  [[ $c =~ $re ]] && p="${BASH_REMATCH[2]}${BASH_REMATCH[3]}" || p=""
+  [ $nc = 1 ] || shopt -u nocasematch
+  [ -n "$p" ] || return 1
+  p="${p//\\//}"; p="${p%/}"
+  [[ $c =~ $rb ]] && f=b
+  [[ $c == *warmd-daemon* ]] && f="${f}d"
+  REPLY="$p	$f"
+}
+# unity_instance_pid <project>: REPLY = the pid of the editor that has <project> open, from Library/EditorInstance.json,
+# which Unity writes while the editor runs. 1 without that file or when the pid is no running Unity (a crashed editor's file).
+unity_instance_pid() {
+  local l p="" re='"process_id"[[:space:]]*:[[:space:]]*([0-9]+)'
+  REPLY=""
+  [ -f "$1/Library/EditorInstance.json" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do [[ $l =~ $re ]] && { p="${BASH_REMATCH[1]}"; break; }; done < "$1/Library/EditorInstance.json"
+  [ -n "$p" ] || return 1
+  if [ "$OS" = win ]; then tasklist //FI "PID eq $p" //NH 2>/dev/null | grep -qiE "^unity(\.exe)? +$p " || return 1
+  else ps -p "$p" -o comm= 2>/dev/null | grep -qi unity || return 1; fi
+  REPLY="$p"
 }
 
 # Ask a process to end, then end it hard. 0 when it is gone. Windows: taskkill without /F closes windows politely.
