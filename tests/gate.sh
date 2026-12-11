@@ -107,11 +107,22 @@ expect "it names how many gate tests were green" '^OK gate tests: 2 green' "$out
 
 git checkout -q -b warmd/code; printf 'extends Node\n# changed\n' > tests/test_c.gd; git commit -qam code; git checkout -q main
 before="$(git rev-parse HEAD)"; rm -f "$S/imports"
-out="$("$WARMD" merge warmd/code --gate-tests test_red 2>&1)"; rc=$?
-expect "--gate-tests adds to the list" '^\(gate tests: test_red test_a\)$' "$out"
+git checkout -q -b warmd/break; printf 'extends Node\n# red now\n' > tests/test_c.gd; git commit -qam "break test_c"; git checkout -q main
+: > "$S/runs"
+out="$("$WARMD" merge warmd/break --gate-tests test_red,test_c 2>&1)"; rc=$?
+expect "--gate-tests adds to the list" '^\(gate tests: test_red test_c test_a\)$' "$out"
 refute "no asset changed: no import" 'imported before the gate' "$out"
-expect "a red gate test is named" 'FAIL merge warmd/code: .*gate test test_red' "$out"
+expect "the red tests run once on the state before the merge" 'running .*test_c.* once on [0-9a-f]+, the state before this merge' "$out"
+expect "a test this merge turned red is named" 'FAIL merge warmd/break: .*gate test test_c' "$out"
+expect "a test red before the merge already is not counted" 'red before this merge already, not counted: test_red' "$out"
 [ $rc != 0 ] && [ "$(git rev-parse HEAD)" = "$before" ] && echo "ok   and the merge is rolled back" || { echo "FAIL rc=$rc, HEAD moved"; fails=$((fails+1)); }
+[ "$(git status --porcelain -uno)" = "" ] && echo "ok   the checkout is clean after the base run" || { echo "FAIL checkout dirty: $(git status --porcelain -uno)"; fails=$((fails+1)); }
+: > "$S/runs"
+out="$("$WARMD" merge warmd/code --gate-tests test_red 2>&1)"; rc=$?
+expect "only a test red before the merge already: WARN, the merge goes on" '^WARN gate tests red before this merge already, same reason, not counted: test_red' "$out"
+[ $rc = 0 ] && expect "merged" '^OK .*merged warmd/code' "$out" || { echo "FAIL merge with an old red rc=$rc: $(echo "$out" | tail -3)"; fails=$((fails+1)); }
+refute "the base result is remembered per base commit: no second base run" 'once on [0-9a-f]+, the state before' "$out"
+git reset -q --hard "$before"
 
 # ---- problem 4 in the gate: a red test_alone test runs once more alone, green then: red only under load ----
 touch "$S/flaky"

@@ -408,6 +408,7 @@ Everything is optional. Put a `warmd.conf` in the project root, one `key=value` 
 | `package_exe` | Player file name to wait for when it is no `.exe` or `.x86_64` | none |
 | `gate` | Shell command `warmd merge` runs instead of `check` | none |
 | `gate_retry` | A red `gate` runs once more alone before the merge rolls back (1), never (0); also a red `test_alone` gate test | 1 |
+| `gate_baseline` | A red gate test (gate test list) runs once on the state before the merge; red there for the same reason it does not block the merge (WARN). Kept per base commit in `.warmd/gate-base.tsv`. 0: every red counts | 1 |
 | `gate_tests` | Tests every merge gate runs (comma separated), plus the `--gate-tests` of the call and the tests the merged tasks' `Done when` names; replaces `gate` and `check` | none |
 | `gate_parallel` | Gate tests at once | the heavy slots |
 | `test_all` | Godot: the command for the whole suite when `test=` is a `{test}` template | none |

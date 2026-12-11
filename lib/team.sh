@@ -1300,6 +1300,47 @@ gate_tests() {
   [ $rc = 0 ] && echo "OK gate tests: $ok green$([ $hit -gt 0 ] && echo ", $hit from the cache")"
   return $rc
 }
+# gate_base_r <gate output> <start> <merged HEAD>: 0 when every red gate test was red on <start> (the base before this
+# merge) already, for the same reason (digits aside: timings differ per run). REPLY = the WARN line then, else the FAIL
+# lines of the new reds only. The base result comes from .warmd/gate-base.tsv (start sha, test, red|green, why); a test
+# without one runs once on <start>: the checkout goes back there (reset --keep), the tests run, and it comes back to the
+# merged HEAD. Four tests red on main blocked every merge, the lead ran each on main and on the branch (8 runs, 25 min).
+# gate_baseline=0 in warmd.conf: every red counts.
+gate_base_r() {
+  local out="$1" start="$2" mine="$3" f="$STATE/gate-base.tsv" t s r w why bo new="" old="" unknown=() n
+  REPLY=""
+  [ "${CFG_gate_baseline:-1}" = 0 ] && return 1
+  [ "$(git -C "$GIT_ROOT" rev-parse HEAD)" = "$mine" ] || return 1   # a commit made meanwhile: nothing is moved
+  local -A red=() base=() bwhy=()
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue; red[${t%%:*}]="${t#*: }"
+  done < <(printf '%s\n' "$out" | sed -n 's/^FAIL gate test \([^:]*\): /\1: /p')
+  [ ${#red[@]} -gt 0 ] || return 1
+  if [ -f "$f" ]; then while IFS=$'\t' read -r s t r w; do [ "$s" = "$start" ] && { base[$t]="$r"; bwhy[$t]="$w"; }; done < "$f"; fi
+  for t in "${!red[@]}"; do [ -n "${base[$t]:-}" ] || unknown+=("$t"); done
+  if [ ${#unknown[@]} -gt 0 ]; then
+    echo "(gate red: ${!red[*]}; running ${unknown[*]} once on $(git -C "$GIT_ROOT" rev-parse --short "$start"), the state before this merge)"
+    git -C "$GIT_ROOT" reset -q --keep "$start" 2>/dev/null || return 1
+    [ "$(type -t class_cache_drift)" = function ] && [ -n "$(class_cache_drift)" ] && refresh_classes force >/dev/null 2>&1
+    bo="$(gate_tests "${unknown[@]}" 2>&1)"
+    git -C "$GIT_ROOT" reset -q --keep "$mine" 2>/dev/null || return 1
+    [ "$(type -t class_cache_drift)" = function ] && [ -n "$(class_cache_drift)" ] && refresh_classes force >/dev/null 2>&1
+    mkdir -p "$STATE"
+    for t in "${unknown[@]}"; do
+      why="$(printf '%s\n' "$bo" | sed -n "s/^FAIL gate test $t: //p" | head -1)"
+      if [ -n "$why" ]; then base[$t]=red; bwhy[$t]="$why"; else base[$t]=green; bwhy[$t]=""; fi
+      printf '%s\t%s\t%s\t%s\n' "$start" "$t" "${base[$t]}" "${bwhy[$t]}" >> "$f"
+    done
+    n="$(wc -l < "$f")"; [ "$n" -gt 400 ] && { tail -300 "$f" > "$f.t" && mv -f "$f.t" "$f"; }
+  fi
+  for t in "${!red[@]}"; do
+    if [ "${base[$t]}" = red ] && [ "${red[$t]//[0-9]/}" = "${bwhy[$t]//[0-9]/}" ]; then old="$old $t"
+    else new="${new}FAIL gate test $t: ${red[$t]}$([ "${base[$t]}" = red ] && echo " (red before this merge too, but: ${bwhy[$t]})")"$'\n'; fi
+  done
+  if [ -z "$new" ]; then REPLY="WARN gate tests red before this merge already, same reason, not counted:$old"; return 0; fi
+  REPLY="${new%$'\n'}${old:+" (red before this merge already, not counted:$old)"}"
+  return 1
+}
 # Wait until no other heavy warmd run on this machine holds a slot, at most gate_quiet_wait seconds (default 300).
 gate_quiet() {
   local d p n t0; t0="$(date +%s)"
@@ -1434,8 +1475,11 @@ team_merge() {
   if [ $nogate = 1 ]; then :
   elif [ -n "$glist" ]; then
     echo "(gate tests: $glist)"
-    if ! m="$(gate_tests $glist)"; then mfail "$(red_lines "$m" tail)"; return; fi
-    printf '%s\n' "$m" | grep -E '^(WARN|OK gate tests)' | head -6
+    if ! m="$(gate_tests $glist)"; then
+      # Only reds this merge brought count: a test red on the base before it, for the same reason, does not block it
+      if gate_base_r "$m" "$start" "$mine"; then printf '%s\n' "$m" | grep -E '^WARN' | head -6; echo "$REPLY"
+      else mfail "$(red_lines "${REPLY:-$m}" tail)"; return; fi
+    else printf '%s\n' "$m" | grep -E '^(WARN|OK gate tests)' | head -6; fi
   elif [ -n "$CFG_gate" ]; then
     if ! m="$(gate_script)"; then
       # warmd cannot tell which changed file a gate= script reaches: a red gate runs once more, alone (gate_retry=0: never).
