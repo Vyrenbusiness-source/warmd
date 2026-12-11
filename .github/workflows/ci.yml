@@ -18,7 +18,7 @@ jobs:
           - team tune map ledger bgwait models
           - core
           - hook bars gain daemon godot_lint
-          - auto affected brakes audit unity slim layout
+          - auto affected brakes audit unity slim layout csc
           - mutate nightly rest
     runs-on: windows-latest
     defaults:
