@@ -5,6 +5,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- split writes every task file and AGENT line first and adds the new worktrees after that, `split_parallel` at once (default 4), one `READY <task>` line each; a worktree git cannot add takes its task back with a FAIL line. Six new Unity worktrees (about 1 GB each) one after the other ran past the 120 s of a foreground call and the last task file came only at the end
 - heavy queue: first come, first served. Each waiting run holds a ticket and only the oldest live one takes a slot that comes free; before, every waiter polled on its own and a run queued for over 50 minutes while later ones went ahead
 - lint (Godot): an input action a script registers at run time (`InputMap.add_action`, also over a table of names in that file) is known; it was an error for every task that touched a caller
 - web: a lock file of a package manager this machine lacks (bun.lock without bun) falls back to npm; `warmd test` ended with "nice: 'bun': No such file or directory"
