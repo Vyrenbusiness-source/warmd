@@ -54,6 +54,7 @@ on_exit() {
   case "${CMD:-}" in test|check) [ -n "${RUN:-}" ] && mkdir -p "$RUN" 2>/dev/null && echo "$rc $CMD" > "$RUN/last.rc" 2>/dev/null;; esac
   [ -n "$LOCK" ] && rmdir "$LOCK" 2>/dev/null
   [ -n "$SLOT" ] && rm -rf "$SLOT"
+  [ -n "${QTICKET:-}" ] && rm -f "$QTICKET"
   local s; for s in ${ALONE_SLOTS:-}; do rm -rf "$s"; done   # a test that ran alone held every heavy slot
   [ -n "${ALONE_LOCK:-}" ] && rm -rf "$ALONE_LOCK"
   [ -n "${GFXSLOT:-}" ] && rm -rf "$GFXSLOT"
@@ -428,11 +429,29 @@ slot_now() { SLOT_LAZY=0; slot_take; }
 slot_take() {
   [ "$SLOT_LAZY" = 1 ] && return 0
   if [ "${ALONE_RUN:-0}" = 1 ]; then slot_take_alone; slot_port; return 0; fi
-  slot_try && { slot_port; return 0; }
-  local sn; sn="$(slots_max)"
+  slot_queue_r; [ "$REPLY" = 0 ] && slot_try && { slot_port; return 0; }
+  local sn q="$CACHE_ROOT/slots.queue"; sn="$(slots_max)"
+  # First come, first served: a ticket per waiting run, only the oldest live one takes a slot that comes free. Each waiter
+  # polled on its own before, and a run queued at 14:26 starved for over 50 minutes while later ones went first.
+  mkdir -p "$q"; QTICKET="$q/$(now_ms)-$$"; : > "$QTICKET"
   echo "(queued: $sn heavy runs active)"; slot_holders "$CACHE_ROOT/slots" "$sn"; queue_mark "slot $sn/$sn busy: $REPLY"
-  until slot_maybe_free "$CACHE_ROOT/slots" "$sn" && slot_try; do nap "${WARMD_QUEUE_POLL:-5}"; orphan_check; done
+  until slot_queue_r && [ "$REPLY" = 0 ] && slot_maybe_free "$CACHE_ROOT/slots" "$sn" && slot_try; do nap "${WARMD_QUEUE_POLL:-5}"; orphan_check; done
+  rm -f "$QTICKET"; QTICKET=""
   queue_done; echo "(slot free after $(secs)s)"; slot_port
+}
+# slot_queue_r: REPLY = how many live waiting runs are ahead of this one (all of them while this one has no ticket).
+# A ticket whose shell is gone (killed while it waited) is removed.
+QTICKET=""
+slot_queue_r() {
+  local t p n=0 q="$CACHE_ROOT/slots.queue"
+  for t in "$q"/*; do
+    [ -f "$t" ] || continue
+    [ "$t" = "$QTICKET" ] && break   # the glob is sorted: every ticket after this one came later
+    p="${t##*-}"
+    if [ "$p" != "$$" ] && ! shell_alive "$p"; then rm -f "$t"; continue; fi
+    n=$((n + 1))
+  done
+  REPLY=$n
 }
 # Parallel runs in different worktrees must not share a network port (a PlayMode test that binds UDP 7790 twice is red).
 # test_port_env=<NAME> in warmd.conf: every heavy run gets its own port, test_port_base (default 7930) plus its slot number,
