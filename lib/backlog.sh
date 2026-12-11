@@ -113,11 +113,11 @@ bl_scan() {
 # reads its output). BL_GONE=<task>: that task's agent just ended, its place counts as free. 1: nothing said.
 backlog_nudge() {
   local mode="${1:-}" common st sig n p take i list="" msg
+  [ "${BL_NO_NUDGE:-0}" = 1 ] && return 1   # first: the stop job of every agent passes here, no git for nothing
   [ -n "$GIT_ROOT" ] || return 1
   bl_common_r; common="$REPLY"; st="$common/warmd-auto/nudge"
   bl_file_r; local bf="$REPLY"; bl_prop_r
   { [ -s "$bf" ] || [ -s "$REPLY" ]; } || { rm -f "$st"; return 1; }
-  [ "${BL_NO_NUDGE:-0}" = 1 ] && return 1
   bl_scan
   n=${#BL_READY[@]}; p="$BL_PROP"
   if [ "$BL_FREE" -le 0 ] || { [ "$n" = 0 ] && [ "$p" = 0 ]; }; then rm -f "$st"; return 1; fi
@@ -148,6 +148,8 @@ backlog_nudge() {
 # "none", "keine", "-" are none. --last reads only the last "## Last message" section (the stop hook's handoff note).
 bl_open_parse() {
   [ -f "$1" ] || return 0
+  local x=""; { IFS= read -r -d '' x < "$1"; } 2>/dev/null
+  [[ ${x,,} == *open* || ${x,,} == *offen* || ${x,,} == *follow* || ${x,,} == *todo* || ${x,,} == *next* ]] || return 0   # no awk for a report without one
   awk -v last="${2:-}" '
     function norm(s) { gsub(/\r/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function head(s,   t) { t = tolower(s); gsub(/[#*_]/, "", t); t = norm(t); sub(/:$/, "", t); t = norm(t)
@@ -202,12 +204,19 @@ backlog_propose() {
 # backlog_from_task <task> <worktree>: the open points the task's own report holds: a .md file its Goal or Done when
 # line names (relative to the worktree, or absolute) with an Open section
 backlog_report_points() {
-  local tf="$1" wt="$2" w p
+  local tf="$1" wt="$2" w p l seen=" "
   [ -f "$tf" ] || return 0
-  for w in $(sed -n 's/^Goal: //p; s/^Done when: //p' "$tf" | tr -s ' ,;()"`'"'" '\n' | grep -E '\.md$'); do
-    p="$w"; [ -f "$p" ] || p="$wt/$w"; [ -f "$p" ] || continue
-    bl_open_parse "$p"
-  done
+  # Builtins only: the stop job of every agent runs this
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "Goal: "*|"Done when: "*) ;; *) continue;; esac
+    [[ $l == *.md* ]] || continue
+    for w in ${l//[,;()\"\`\']/ }; do
+      w="${w%.}"; [[ $w == *.md ]] || continue
+      p="$w"; [ -f "$p" ] || p="$wt/$w"; [ -f "$p" ] || continue
+      case "$seen" in *" $p "*) continue;; esac; seen="$seen$p "
+      bl_open_parse "$p"
+    done
+  done < "$tf"
 }
 
 backlog_main() {

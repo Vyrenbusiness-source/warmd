@@ -421,7 +421,11 @@ hook_session() {
     echo "warmd: last automatic merge:"; tail -n 12 "$log"; mv -f "$log" "$log.seen"
   fi
   # Free places and startable backlog work: the lead fills them first (lib/backlog.sh)
-  if [ "$(type -t backlog_nudge)" = function ]; then (cd "$main" && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && backlog_nudge --said) 2>/dev/null; fi
+  # Builtins first: a SessionStart hook has 2 s, detect_project only for a project with a backlog
+  local bf; for bf in "$main"/.warmd/backlog*.txt "$main"/*/.warmd/backlog*.txt; do
+    [ -s "$bf" ] && [ "$(type -t backlog_nudge)" = function ] || continue
+    (cd "${bf%/.warmd/*}" && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && backlog_nudge --said) 2>/dev/null; break
+  done
   return 0
 }
 
@@ -435,8 +439,11 @@ hook_post() {
   [[ $in =~ $re_tool ]] || return 0
   [[ $in =~ \"agent_id\"[[:space:]]*: ]] && return 0
   [[ $in =~ $re_done ]] && [[ $in =~ $re_task ]] && name="${BASH_REMATCH[1]}"
-  dir="${CLAUDE_PROJECT_DIR:-$PWD}"
-  out="$(cd "$dir" 2>/dev/null && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && [ -n "$GIT_ROOT" ] && BL_GONE="$name" backlog_nudge --new 2>/dev/null)" || return 0
+  dir="${CLAUDE_PROJECT_DIR:-$PWD}"; dir="${dir//\\//}"
+  # Builtins first: only a project with a backlog pays for detect_project and git
+  local f found=""; for f in "$dir"/.warmd/backlog*.txt "$dir"/*/.warmd/backlog*.txt; do [ -s "$f" ] && { found="${f%/.warmd/*}"; break; }; done
+  [ -n "$found" ] || return 0
+  out="$(cd "$found" 2>/dev/null && unset WARMD_PROJECT && detect_project >/dev/null 2>&1 && [ -n "$GIT_ROOT" ] && BL_GONE="$name" backlog_nudge --new 2>/dev/null)" || return 0
   [ -n "$out" ] || return 0
   auto_esc_r "warmd: $out"
   printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$REPLY"
@@ -621,7 +628,12 @@ hook_job() {
   hook_cool
   printf '%s\t%s\t%s\n' "$here" "$outcome" "$(git -C "$here" branch --show-current 2>/dev/null)" >> "$common/warmd-batch-done"
   hook_merge "$common"
-  ( cd "$(hook_mainwt "$common")" 2>/dev/null && BL_NO_NUDGE=0 bash "$WARMD_HOME/bin/warmd" backlog nudge --queue >/dev/null 2>&1 )
+  # Only a project with a backlog pays the warmd start
+  local m f; m="$(hook_mainwt "$common")"
+  for f in "$m"/.warmd/backlog*.txt "$m"/*/.warmd/backlog*.txt; do
+    [ -s "$f" ] || continue
+    ( cd "${f%/.warmd/*}" 2>/dev/null && BL_NO_NUDGE=0 bash "$WARMD_HOME/bin/warmd" backlog nudge --queue >/dev/null 2>&1 ); break
+  done
   return 0
 }
 
