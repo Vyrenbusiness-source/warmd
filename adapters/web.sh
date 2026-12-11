@@ -1,9 +1,13 @@
 # Web: the warm thing is the dev server. Plain HTML works without package.json.
+# A lock file of a manager this machine lacks falls back to npm: a project with bun.lock and package-lock.json ended every
+# warmd test with "nice: 'bun': No such file or directory" (exit 127) where npm test ran.
 pm() {
-  if [ -f "$PROJECT/pnpm-lock.yaml" ]; then echo pnpm
-  elif [ -f "$PROJECT/yarn.lock" ]; then echo yarn
-  elif [ -f "$PROJECT/bun.lockb" ] || [ -f "$PROJECT/bun.lock" ]; then echo bun
-  else echo npm; fi
+  local m=npm
+  if [ -f "$PROJECT/pnpm-lock.yaml" ]; then m=pnpm
+  elif [ -f "$PROJECT/yarn.lock" ]; then m=yarn
+  elif [ -f "$PROJECT/bun.lockb" ] || [ -f "$PROJECT/bun.lock" ]; then m=bun; fi
+  [ $m = npm ] || command -v "$m" >/dev/null 2>&1 || m=npm
+  echo "$m"
 }
 has_script() { [ -f "$PROJECT/package.json" ] && grep -qE "\"$1\"[[:space:]]*:" "$PROJECT/package.json"; }
 has_dep() { [ -f "$PROJECT/package.json" ] && grep -qE "\"$1\"[[:space:]]*:" "$PROJECT/package.json"; }

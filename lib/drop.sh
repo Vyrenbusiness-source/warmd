@@ -68,7 +68,7 @@ drop_main() {
   printf 'dropped\t%s\n' "$(area_of "$(sed -n 's/^Files you own: //p' "$tf" 2>/dev/null)")" >> "$STATE/history.tsv" 2>/dev/null
   local what="branch $br kept"
   if [ $del = 1 ]; then
-    if [ -n "$wt" ] && [ "$wt" != "$GIT_ROOT" ]; then git -C "$GIT_ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; git -C "$GIT_ROOT" worktree prune 2>/dev/null; fi
+    if [ -n "$wt" ] && [ "$wt" != "$GIT_ROOT" ]; then wt_remove "$wt" || echo "WARN $(native_path "$wt") could not be deleted (a file held open?), delete it by hand"; fi
     git -C "$GIT_ROOT" branch -D "$br" >/dev/null 2>&1
     git -C "$GIT_ROOT" push -q origin --delete "$br" >/dev/null 2>&1
     rm -f "$tf" "$STATE/tasks/$name.tier"

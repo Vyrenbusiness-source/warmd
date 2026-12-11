@@ -54,6 +54,7 @@ on_exit() {
   case "${CMD:-}" in test|check) [ -n "${RUN:-}" ] && mkdir -p "$RUN" 2>/dev/null && echo "$rc $CMD" > "$RUN/last.rc" 2>/dev/null;; esac
   [ -n "$LOCK" ] && rmdir "$LOCK" 2>/dev/null
   [ -n "$SLOT" ] && rm -rf "$SLOT"
+  [ -n "${QTICKET:-}" ] && rm -f "$QTICKET"
   local s; for s in ${ALONE_SLOTS:-}; do rm -rf "$s"; done   # a test that ran alone held every heavy slot
   [ -n "${ALONE_LOCK:-}" ] && rm -rf "$ALONE_LOCK"
   [ -n "${GFXSLOT:-}" ] && rm -rf "$GFXSLOT"
@@ -428,11 +429,29 @@ slot_now() { SLOT_LAZY=0; slot_take; }
 slot_take() {
   [ "$SLOT_LAZY" = 1 ] && return 0
   if [ "${ALONE_RUN:-0}" = 1 ]; then slot_take_alone; slot_port; return 0; fi
-  slot_try && { slot_port; return 0; }
-  local sn; sn="$(slots_max)"
+  slot_queue_r; [ "$REPLY" = 0 ] && slot_try && { slot_port; return 0; }
+  local sn q="$CACHE_ROOT/slots.queue"; sn="$(slots_max)"
+  # First come, first served: a ticket per waiting run, only the oldest live one takes a slot that comes free. Each waiter
+  # polled on its own before, and a run queued at 14:26 starved for over 50 minutes while later ones went first.
+  mkdir -p "$q"; QTICKET="$q/$(now_ms)-$$"; : > "$QTICKET"
   echo "(queued: $sn heavy runs active)"; slot_holders "$CACHE_ROOT/slots" "$sn"; queue_mark "slot $sn/$sn busy: $REPLY"
-  until slot_maybe_free "$CACHE_ROOT/slots" "$sn" && slot_try; do nap "${WARMD_QUEUE_POLL:-5}"; orphan_check; done
+  until slot_queue_r && [ "$REPLY" = 0 ] && slot_maybe_free "$CACHE_ROOT/slots" "$sn" && slot_try; do nap "${WARMD_QUEUE_POLL:-5}"; orphan_check; done
+  rm -f "$QTICKET"; QTICKET=""
   queue_done; echo "(slot free after $(secs)s)"; slot_port
+}
+# slot_queue_r: REPLY = how many live waiting runs are ahead of this one (all of them while this one has no ticket).
+# A ticket whose shell is gone (killed while it waited) is removed.
+QTICKET=""
+slot_queue_r() {
+  local t p n=0 q="$CACHE_ROOT/slots.queue"
+  for t in "$q"/*; do
+    [ -f "$t" ] || continue
+    [ "$t" = "$QTICKET" ] && break   # the glob is sorted: every ticket after this one came later
+    p="${t##*-}"
+    if [ "$p" != "$$" ] && ! shell_alive "$p"; then rm -f "$t"; continue; fi
+    n=$((n + 1))
+  done
+  REPLY=$n
 }
 # Parallel runs in different worktrees must not share a network port (a PlayMode test that binds UDP 7790 twice is red).
 # test_port_env=<NAME> in warmd.conf: every heavy run gets its own port, test_port_base (default 7930) plus its slot number,
@@ -617,12 +636,18 @@ common_status() {
   [ -n "$(type -t team_agents)" ] && echo "parallel agents: up to $(team_agents)${CFG_agents:+ (warmd.conf)}"
   local m avail total; if m="$(tune_mem)"; then read -r avail total <<< "$m"; echo "RAM free: $(( avail / 1048576 )) MB of $(( total / 1048576 )) MB ($(( avail * 100 / total ))%)"; fi
   # Every Unity editor on the machine with its project: an editor someone else started blocks this project's daemon
-  local pid path flags what n=0
+  local pid path flags what n=0 mine=0 me; me="$(native_path "$PROJECT")"; me="${me%/}"
   while IFS='	' read -r pid path flags; do
     [ -n "$pid" ] || continue; n=$((n+1))
     case "$flags" in *d*) what="warmd daemon";; *b*) what=batchmode;; *) what=window;; esac
-    echo "Unity pid $pid: $path ($what)$([ "${path,,}" = "$(native_path "$PROJECT" | tr '[:upper:]' '[:lower:]')" ] && echo ", this project")"
+    echo "Unity pid $pid: $path ($what)$([ "${path,,}" = "${me,,}" ] && echo ", this project")"
+    [ "${path,,}" = "${me,,}" ] && mine=1
   done < <([ "$KIND" = unity ] || [ "${WARMD_STATUS_UNITY:-0}" = 1 ] && unity_procs)
+  # The editor writes Library/EditorInstance.json while it has the project open: it counts even when its command line
+  # names the project in a form the process list does not show
+  if [ "$KIND" = unity ] && [ $mine = 0 ] && unity_instance_pid "$PROJECT"; then
+    echo "Unity pid $REPLY: $me (window, Library/EditorInstance.json), this project"; n=$((n+1))
+  fi
   [ "$KIND" = unity ] && [ $n = 0 ] && echo "Unity editors: none running"
   # The running batch: per branch its last commit and how old it is
   local b wt line now; b="$([ -n "$GIT_ROOT" ] && git -C "$PROJECT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/warmd-batch"
@@ -688,11 +713,28 @@ common_init() {
   done
   [ $done = 1 ] || instr_sync "$root/AGENTS.md"
   echo "OK agent definitions in .claude/agents, instructions in CLAUDE.md or AGENTS.md"
+  init_union_hint "$root"
   # A session started in another folder never sees these agents (lib/team.sh session_dir_r)
   if [ "$(type -t session_dir_r)" = function ]; then
     session_dir_r; local a b; a="$(native_path "${REPLY:-?}")"; b="$(native_path "$root")"
     [ "${a,,}" = "${b,,}" ] || echo "WARN this Claude Code session started in ${REPLY:+$(native_path "$REPLY")}${REPLY:-another folder}, its Agent tool does not see $(native_path "$root")/.claude/agents. Start Claude Code in $(native_path "$root"); until then warmd split prints FALLBACK lines for general-purpose agents"
   fi
+}
+
+# Docs every branch adds to (a changelog, a progress list) conflicted in nearly every merge of parallel agents. init names
+# the Markdown files most of the last 200 commits touched that have no merge driver yet, and the .gitattributes line that
+# keeps the lines of both sides (merge=union). Only said, never written: union suits files whose lines are only added.
+init_union_hint() { # root
+  local n f l=()
+  git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1 || return 0
+  while read -r n f; do
+    [ "$n" -ge "${WARMD_UNION_MIN:-5}" ] 2>/dev/null || continue
+    [[ $(git -C "$1" check-attr merge -- "$f" 2>/dev/null) == *": merge: unspecified" ]] || continue
+    l+=("$f")
+  done < <(git -C "$1" log -200 --format= --name-only -- '*.md' 2>/dev/null | tr -d '\r' | grep -v '^$' | sort | uniq -c | sort -rn | head -5)
+  [ ${#l[@]} -gt 0 ] || return 0
+  echo "NOTE Markdown files most commits edit, parallel branches conflict there: ${l[*]}. For a file whose lines are only added (changelog, progress list), this line in .gitattributes keeps both sides at a merge:"
+  for f in "${l[@]}"; do echo "  $f merge=union"; done
 }
 
 # The warmd block in CLAUDE.md or AGENTS.md stays current: between its markers it is replaced when warmd brings a newer one

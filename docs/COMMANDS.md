@@ -27,6 +27,13 @@ warmd build
 OK nothing to compile
 ```
 
+### warmd csc
+Unity: compiles the C# this checkout changed against the base without an editor, with the Roslyn that ships with the editor (`Data/DotNetSdkRoslyn`, `Data/NetCoreRuntime`). Unity writes a compiler response file per assembly (`Library/Bee/artifacts/<dag>/<Assembly>.rsp`); warmd takes those of the newest Library (this checkout's, or the base checkout's when this one has none or an older copy), puts this checkout's sources in (new files by their `.asmdef`, deleted ones left out) and compiles the touched assemblies, then every project assembly that references one of them against the fresh reference assembly. Output goes to a temp folder, the Library is not changed. Errors only, as `file(line,col): error CS...`. A new assembly the editor has not compiled once yet has no response file and is named in a WARN line. Syntax: `warmd csc [assembly...]`.
+```text
+warmd csc
+OK csc: 4 assemblies compiled without errors: Game.AI Game.Combat Game.Tests.EditMode Game.Player (Unity's Roslyn, references from D:/proj/Library, no editor)
+```
+
 ### warmd test
 Runs the tests. Exit 1 on red, with only the error lines and the path of the full log.
 Syntax: `warmd test [filter] [--play|--edit] [--speed N] [--window] [--sound]`. In a Godot project `test=` from `warmd.conf` is the project's own runner, the filter appended as one quoted argument (`test=bash tools/run_one.sh` runs `bash tools/run_one.sh "<filter>"`). A `test=` with `{test}` is a template: the name goes in as one quoted word where `{test}` stands and `{godot}` is the engine warmd found (`test=ONLY={test}.gd {godot} --headless --path . --fixed-fps 60 -s tests/_run_only.gd`); every named test is one engine start, cached by code hash and queued on its own, a list (`warmd test a,b`, or the affected tests of `warmd check`) runs each, and without a name `test_all=` runs or a `WARN` says nothing ran. `{test}` works in any project's `test=`. `test_fail=<regex>` makes a matching output line red even after exit 0, `test_ok=<regex>` makes a run red that printed no matching line (its summary). `test_alone=<regex>` marks timing-sensitive tests: a matching name takes every heavy slot of the machine (`(queued: runs alone, waits for all 2 heavy slots: <holders>)`), new runs wait while it gathers them, and its red is never cached. Without `test=` in a Godot project a filter that names no `tests/run_*.gd` fails with the runner names instead of running the whole set. A test that waits or works 30 seconds prints one line with the reason (`WAIT slot 2/2 busy: ...`, `WAIT RAM 9% free, the run needs 15%`, `RUN import, the class cache is stale: ...`, `RUN test: <log>`; `WARMD_PHASE_SAY=<seconds>`, 0 = never). A run killed from outside leaves no mark that keeps `warmd state` on `ACTIVE`: a mark whose process is gone or whose pid now runs another process is removed when read. Unity runs are muted (the daemon sets `EditorUtility.audioMasterMute` before every run and `AudioListener.volume = 0` in PlayMode), `--sound` lets one run be heard. `WARMD_NOCACHE=1` ignores the cache.
@@ -195,6 +202,7 @@ DONE warmd/fix-total 3e64022, 2 ahead, 0 uncommitted, pushed to origin/warmd/fix
 ```
 A task past its time budget (`time_budget_cheap`, `time_budget_mid`, `time_budget_top`) gets `, OVER time budget: ...` in this line.
 A read-only task (`files: none`, measuring or reading) has no worktree: `warmd finish --task <name>` in the base checkout records it and prints `DONE <name> read only, nothing to commit`; without `--task` it takes the one read-only task still open.
+For a task with a worktree, `warmd finish --task <name>` in the base checkout marks it finished (its agent is gone, or its branch is merged) so its place frees for the next split: nothing is committed or pushed, uncommitted work in the worktree is named. `split` also stops counting a task whose branch is merged; its `WAIT` line names the tasks that hold the places.
 
 ### warmd report
 Cost per tier and what escalation wasted.
@@ -408,6 +416,7 @@ Everything is optional. Put a `warmd.conf` in the project root, one `key=value` 
 | `package_exe` | Player file name to wait for when it is no `.exe` or `.x86_64` | none |
 | `gate` | Shell command `warmd merge` runs instead of `check` | none |
 | `gate_retry` | A red `gate` runs once more alone before the merge rolls back (1), never (0); also a red `test_alone` gate test | 1 |
+| `gate_baseline` | A red gate test (gate test list) runs once on the state before the merge; red there for the same reason it does not block the merge (WARN). Kept per base commit in `.warmd/gate-base.tsv`. 0: every red counts | 1 |
 | `gate_tests` | Tests every merge gate runs (comma separated), plus the `--gate-tests` of the call and the tests the merged tasks' `Done when` names; replaces `gate` and `check` | none |
 | `gate_parallel` | Gate tests at once | the heavy slots |
 | `test_all` | Godot: the command for the whole suite when `test=` is a `{test}` template | none |

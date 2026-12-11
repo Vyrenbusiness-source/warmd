@@ -174,6 +174,11 @@ run="$( cd "$P" && WARMD_HOME="$HERE" && . "$HERE/lib/platform.sh" && . "$HERE/l
 [ "$run" = 1 ] && ok "the new task of a reused worktree counts as running" || no "team_running with a stale line: $run"
 grep -qxF "$PA" "$PC/warmd-batch" && ok "prune keeps a reused worktree that holds a new task" || no "prune dropped the running worktree: $(cat "$PC/warmd-batch")"
 ! grep -qF "$PA	" "$PC/warmd-batch-done" && grep -qF "$PO	" "$PC/warmd-batch-done" && ok "prune drops the stale finished line, keeps the valid one" || no "done file after prune: $(cat "$PC/warmd-batch-done")"
+# A task whose branch is merged into base counts as done without its finished line: split said "10 of 10 agents run"
+( cd "$P" && git worktree add -q -b warmd/merged "$TMP/merged-wt" && (cd "$TMP/merged-wt" && echo m > m && git add m && git commit -qm m) && git merge -q --no-ff -m "Merge warmd/merged" warmd/merged )
+PM="$(cd "$TMP/merged-wt" && pwd)"; printf '%s\n%s\n' "$PA" "$PM" > "$PC/warmd-batch"; : > "$PC/warmd-batch-done"
+run="$( cd "$P" && WARMD_HOME="$HERE" && . "$HERE/lib/platform.sh" && . "$HERE/lib/core.sh" && detect_project >/dev/null 2>&1; . "$HERE/lib/team.sh"; team_running_r "$PC/warmd-batch"; echo "$REPLY:$TEAM_RUN_NAMES" )"
+[ "$run" = "1: orbit-bahnen" ] && ok "a merged task without its finished line takes no place, the running one is named" || no "team_running with a merged task: $run"
 
 # warmd batch-resume takes the tasks of the latest batch only: an old worktree with unmerged commits stays out,
 # one whose agent transcript moved recently comes in

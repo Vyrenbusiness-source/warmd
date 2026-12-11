@@ -81,7 +81,7 @@ disk_clean() {
 disk_reclaim() {
   local mode=merge c="" p br h lk d base rel batch common ref main="" n=0 a g fp dirs x ok quiet fin kb0="" kb1
   case "${1:-}" in --list) mode=list;; --all) mode=all;; esac
-  DISK_FREED=""; DISK_REMOVED=0; DISK_CLEARED=0; DISK_KB=0; REPLY=0
+  DISK_FREED=""; DISK_LEFT=""; DISK_REMOVED=0; DISK_CLEARED=0; DISK_KB=0; REPLY=0
   [ -n "$GIT_ROOT" ] || return 0
   disk_cache_name && c="$REPLY"
   REPLY=0
@@ -122,7 +122,8 @@ disk_reclaim() {
       # Caches first: the rename fails while an engine holds files open, and then the worktree stays
       ok=1; while IFS= read -r x; do [ -n "$x" ] && { disk_rm "$x" || { ok=0; break; }; }; done <<< "$dirs"
       [ $ok = 1 ] || continue
-      if git -C "$GIT_ROOT" worktree remove --force "$p" >/dev/null 2>&1; then DISK_REMOVED=$((DISK_REMOVED + 1)); n=$((n + 1)); DISK_FREED="$DISK_FREED $d"; continue; fi
+      if wt_remove "$p"; then DISK_REMOVED=$((DISK_REMOVED + 1)); n=$((n + 1)); DISK_FREED="$DISK_FREED $d"; [ -n "$br" ] && git -C "$GIT_ROOT" branch -d "$br" >/dev/null 2>&1; continue; fi
+      DISK_LEFT="$DISK_LEFT $(native_path "$p")"
       [ -n "$dirs" ] || continue
       DISK_CLEARED=$((DISK_CLEARED + 1)); n=$((n + 1)); DISK_FREED="$DISK_FREED $d"; continue
     fi
@@ -139,6 +140,23 @@ disk_reclaim() {
     END { out() }')
   if [ -n "$kb0" ]; then disk_free_kb "$GIT_ROOT"; kb1="${REPLY:-0}"; [ "$kb1" -gt "$kb0" ] 2>/dev/null && DISK_KB=$((kb1 - kb0)); fi
   REPLY=$n
+}
+# wt_remove <worktree>: git worktree remove --force with core.longpaths on. Without it git for Windows stopped at a build
+# folder deeper than 260 characters ("Filename too long") and 10 of 14 merged worktrees stayed (12 GB) until they were
+# deleted by hand through \\?\ paths. What git leaves is deleted by rm (MSYS takes long paths), then through a \\?\ path,
+# then the worktree entry is pruned. 1 when the folder is still there (a file held open: "Permission denied").
+wt_remove() {
+  git -C "$GIT_ROOT" -c core.longpaths=true worktree remove --force "$1" >/dev/null 2>&1 && return 0
+  if [ -d "$1" ]; then
+    rm -rf "$1" 2>/dev/null
+    if [ -d "$1" ] && [ "$OS" = win ]; then
+      local w q="'"; w="$(cygpath -w "$1" 2>/dev/null)" || w=""; w="${w//$q/$q$q}"
+      [ -n "$w" ] && powershell.exe -NoProfile -NonInteractive -Command "[System.IO.Directory]::Delete('\\\\?\\$w', \$true)" >/dev/null 2>&1
+    fi
+  fi
+  [ -d "$1" ] && return 1
+  git -C "$GIT_ROOT" worktree prune 2>/dev/null
+  return 0
 }
 # disk_rm <folder>: renamed first (instant, and fails while an engine holds files open), then deleted. A half deleted
 # cache never looks like a cache.
@@ -160,6 +178,7 @@ disk_free_all() {
   disk_reclaim --all
   local g f; disk_gb "$DISK_KB"; g="$DISK_GB"; disk_free_kb "$GIT_ROOT"; f="${REPLY:-0}"; disk_gb "$f"
   echo "OK removed $DISK_REMOVED merged worktrees, freed the caches of $DISK_CLEARED others: $g GB freed, $DISK_GB GB free"
+  [ -z "$DISK_LEFT" ] || echo "WARN merged worktrees git could not remove (a file held open?), still on disk:$DISK_LEFT"
 }
 # Before a heavy run: below disk_min_mb the finished worktrees give their caches back first, still below it the run is
 # refused. An engine on a full disk breaks its cache and every merge after it.

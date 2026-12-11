@@ -14,7 +14,7 @@ expect() { if echo "$3" | grep -qE "$2"; then ok "$1"; else no "$1: wanted /$2/,
 U="$TMP/u"; mkdir -p "$U/ProjectSettings" "$U/Assets"; cd "$U" || exit 1
 printf 'm_EditorVersion: 6000.0.0f1\n' > ProjectSettings/ProjectVersion.txt
 git init -q -b main .; git config core.autocrlf false; git config user.name t; git config user.email t@example.com
-printf '.warmd\nLibrary\ntarget/\n' > .gitignore; git add -A; git commit -qm init
+printf '.warmd\nLibrary\ntarget/\nbuild/\n' > .gitignore; git add -A; git commit -qm init
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 wt() { git worktree add -q -b "warmd/$1" "$TMP/w-$1"; }
 work() { (cd "$TMP/w-$1" && echo "$1" > "$1.txt" && git add "$1.txt" && git commit -qm "$1"); }
@@ -28,14 +28,19 @@ wt batch; merged batch; (cd "$TMP/w-batch" && pwd) > "$common/warmd-batch"
 wt locked; merged locked; git worktree lock "$TMP/w-locked"
 wt recent; merged recent                                                               # merged a minute ago, its agent may go on
 wt fresh
-for w in done gen dirty open batch locked recent fresh; do mkdir -p "$TMP/w-$w/Library"; echo x > "$TMP/w-$w/Library/ArtifactDB"; done
+# A merged worktree whose ignored build output lies deeper than 260 characters: git for Windows without core.longpaths
+# stopped there with "Filename too long" and the worktree stayed
+wt deep; merged deep; d="$TMP/w-deep/build"; for i in 1 2 3 4 5 6; do d="$d/folder-name-of-a-long-build-step-number-$i-of-six"; done; mkdir -p "$d" && echo o > "$d/output-file-of-the-build.obj"
+for w in done gen dirty open batch locked recent fresh deep; do mkdir -p "$TMP/w-$w/Library"; echo x > "$TMP/w-$w/Library/ArtifactDB"; done
 for w in fresh recent; do touch -d "+10 min" "$common/worktrees/w-$w/logs/HEAD"; done              # someone just checked out or committed
 
-expect "warmd disk still lists what a merge would free" 'note: 5 finished worktrees hold a Library' "$("$WARMD" disk 2>&1)"
+expect "warmd disk still lists what a merge would free" 'note: 6 finished worktrees hold a Library' "$("$WARMD" disk 2>&1)"
 out="$("$WARMD" disk --free 2>&1)"
-expect "disk --free names removed and freed worktrees and the GB" '^OK removed 2 merged worktrees, freed the caches of 3 others: [0-9]+\.[0-9] GB freed, [0-9]+\.[0-9] GB free$' "$out"
+expect "disk --free names removed and freed worktrees and the GB" '^OK removed 3 merged worktrees, freed the caches of 3 others: [0-9]+\.[0-9] GB freed, [0-9]+\.[0-9] GB free$' "$out"
 [ ! -e "$TMP/w-done" ] && [ ! -e "$TMP/w-gen" ] && ok "merged worktrees without own work are removed, generated files are no work" || no "not removed: $(ls "$TMP")"
 git worktree list | grep -q 'w-done' && no "git still lists w-done" || ok "git forgets the removed worktree"
+[ ! -e "$TMP/w-deep" ] && ok "a worktree with paths over 260 characters is removed too" || no "w-deep stayed: $(git worktree list | grep w-deep)"
+[ -z "$(git branch --list warmd/done warmd/deep)" ] && [ -n "$(git branch --list warmd/dirty)" ] && ok "the merged branch of a removed worktree goes, the others stay" || no "branches: $(git branch --list "warmd/*" | tr -d "\n")"
 [ -f "$TMP/w-dirty/notes.txt" ] && [ ! -e "$TMP/w-dirty/Library" ] && ok "a merged worktree with an own file stays, its Library goes" || no "dirty: $(ls -A "$TMP/w-dirty")"
 [ -d "$TMP/w-open" ] && [ ! -e "$TMP/w-open/Library" ] && [ ! -e "$TMP/w-open/app/target" ] && ok "an unmerged worktree gives Library and the ignored target/ back" || no "open: $(ls -A "$TMP/w-open" "$TMP/w-open/app" 2>&1)"
 [ -f "$TMP/w-open/dist/a.js" ] && ok "a tracked dist/ is no cache" || no "tracked dist/ deleted"

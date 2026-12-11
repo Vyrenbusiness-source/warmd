@@ -5,6 +5,14 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 ## [Unreleased]
 
 ### Fixed
+- heavy queue: first come, first served. Each waiting run holds a ticket and only the oldest live one takes a slot that comes free; before, every waiter polled on its own and a run queued for over 50 minutes while later ones went ahead
+- lint (Godot): an input action a script registers at run time (`InputMap.add_action`, also over a table of names in that file) is known; it was an error for every task that touched a caller
+- web: a lock file of a package manager this machine lacks (bun.lock without bun) falls back to npm; `warmd test` ended with "nice: 'bun': No such file or directory"
+- init names the Markdown files most of the last 200 commits edit and that have no merge driver, with the `<file> merge=union` line for .gitattributes (said, never written); a merge whose conflicts are all Markdown files says the same. Docs every agent adds to conflicted in nearly every merge
+- split: a task whose branch is merged takes no agent place any more, also without its finished line ("10 of 10 agents run" after a round of merged tasks); the WAIT line names the tasks that hold the places. `warmd finish --task <name>` in the base checkout ends a task with a worktree too: marked finished, nothing pushed, uncommitted work named
+- disk --free, drop: a worktree whose ignored build output lies deeper than 260 characters is removed (git runs with `core.longpaths`, then rm, then a `\\?\` path); git stopped with "Filename too long" and the worktrees stayed. The merged branch of a removed worktree goes too; a worktree that still cannot be deleted is named in a WARN line
+- merge: a gate test that was red before the merge already, for the same reason, no longer blocks it. A red gate test runs once on the state before the merge (remembered per base commit in `.warmd/gate-base.tsv`); only reds the merge brought roll it back, the others are named in a WARN line. `gate_baseline=0` counts every red
+- status, stop: a Unity editor the Hub started (`"Unity.exe" "-projectPath" "D:\x y\Game"`, the flag itself in quotes) is found; before, `warmd status` said "Unity editors: none running" with the editor open. `Library/EditorInstance.json` of a running editor counts too
 - split: a reused Godot worktree no longer plays old assets: an import whose source_md5 no longer matches its file is copied from the base when the base has the same import, else the worktree is imported; the line says "took N newer imports from the base" (a test played the old recordings, .godot/imported was older than the merged audio)
 - split prints one `OK <task>: <worktree>` line per task: a reused worktree keeps the folder name of an older task (ton-abgleich lived in einsatz-auftraege) and callers grepped git worktree list for the path
 - split: reusing a worktree checks every old worktree with builtins first and runs git only for the ones that pass (nine program starts per old worktree before: 40 old worktrees 21 s, now 8 s per 2-task split); a Godot worktree gets its .godot by one robocopy with 16 threads (766 MB: 8 s with cp -R, 3 s); a step over 10 s prints one "WAIT split <task>: <step> (Ns)" line (WARMD_SPLIT_SAY)
@@ -35,6 +43,7 @@ All notable changes to warmd. Versions follow [Semantic Versioning](https://semv
 - disk --free removes merged worktrees without own work and frees the caches of the rest, also ignored target/, node_modules/, dist/ (255 old worktrees, 53 GB, gave nothing back); merges free those build folders too
 
 ### Added
+- `warmd csc [assembly...]` (Unity): compiles the changed C# of a checkout without an editor, with the editor's own Roslyn and the compiler response files of the newest Library (the base's when a worktree has none or an older copy): touched assemblies first, then every project assembly that references them. Worktrees could not compile at all before; one check takes seconds
 - quick "<message>" [-- <test command>]: a fix of at most quick_lines (30) lines straight on the base branch of the shared checkout, under the merge lock, committed on a green gate and rolled back on red with the change kept as a patch (small fixes took 10 to 25 minutes through split and an agent)
 - where-task <name>: the worktree of a task as one path, without a name every task with its worktree
 - resume and reboot: a one-shot Startup entry starts Claude Code on a handoff after sign-in; reboot --if-starved restarts the PC only with reboot=1, resume armed and RAM below ram_free_min in 3 looks over 3 minutes

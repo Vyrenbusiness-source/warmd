@@ -3,6 +3,7 @@
 Use `warmd` for every build, test and screenshot. It finds the engine on its own.
 
 - After a code change: `warmd check` (builds, runs only touched tests).
+- Unity worktree without an editor of its own: `warmd csc` compiles the changed C# in seconds (the editor's Roslyn, the base's Library).
 - Outline before file: `warmd map <file>`.
 - Messages to the user: at most 2 lines, result first, no preamble.
 - Long runs (Unity tests, a run that waits in the queue) start in the background, then wait for the notification. Never start a second run while one runs. A queued run is no failure: never ESCALATE for it.

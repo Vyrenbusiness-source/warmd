@@ -165,6 +165,14 @@ expect "graphics queue holds 1 place at a time" '^1$' "$(sort -n "$TMP/gq/peak" 
 expect "all 3 graphics runs happened" '^3$' "$(wc -l < "$TMP/gq/peak" | tr -d ' ')"
 # ---- warmd status: free RAM, Unity editors with their project, the batch per branch; warmd stop ends other editors on this project ----
 . "$HERE/lib/platform.sh"
+# The Hub quotes the flag itself: "Unity.exe" "-projectPath" "D:\x y\Game". Seen as no editor at all before.
+unity_cmd_r '"C:\Program Files\Unity\Hub\Editor\6000.4.6f1\Editor\Unity.exe" "-projectPath" "D:\game dir\Proj"'
+expect "a Hub command line with the flag in quotes is an editor with its project" '^D:/game dir/Proj	$' "$REPLY"
+unity_cmd_r 'C:\U\Unity.exe -projectpath C:\p\Game\ -batchmode -nographics -logFile - -warmd-daemon'
+expect "flag in any case, trailing slash gone, batchmode and daemon flags" '^C:/p/Game	bd$' "$REPLY"
+unity_cmd_r '"C:\U\Unity.exe" -nographics' && { echo "FAIL a command line without a project counts as an editor"; fails=$((fails+1)); } || echo "ok   no project path: no editor"
+mkdir -p "$TMP/ei/Library"; printf '{\n\t"process_id" : 999999,\n\t"version" : "6000.4.6f1"\n}\n' > "$TMP/ei/Library/EditorInstance.json"
+unity_instance_pid "$TMP/ei" && { echo "FAIL a dead pid in EditorInstance.json counts"; fails=$((fails+1)); } || echo "ok   EditorInstance.json of an editor that is gone counts as none"
 U="$TMP/uproj"; mkdir -p "$U/ProjectSettings" "$TMP/fake"; printf 'm_EditorVersion: 6000.0.0f1\n' > "$U/ProjectSettings/ProjectVersion.txt"
 ( cd "$U" && git init -q -b main . && git config user.name t && git config user.email t@example.com && printf '.warmd\n' > .gitignore && git add -A && git commit -qm init && git worktree add -q -b warmd/side "$TMP/uside" )
 ( cd "$TMP/uside" && pwd ) > "$(git -C "$U" rev-parse --path-format=absolute --git-common-dir)/warmd-batch"
